@@ -158,11 +158,10 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 		if (phentsize < min_ent || phnum == 0 || phnum > 4096)
 			goto out;
 		size_t table_len = (size_t)phentsize * phnum;
-		if (table_len > 1024 * 1024)
+		static unsigned char table_buf[128 * 1024];
+		if (table_len > sizeof(table_buf))
 			goto out;
-		unsigned char *table = malloc(table_len);
-		if (!table)
-			goto out;
+		unsigned char *table = table_buf;
 		if (read_full(fd, table, table_len, (off_t)phoff) == 0) {
 			for (uint16_t i = 0; i < phnum; i++) {
 				unsigned char *ph = table + (size_t)i * phentsize;
@@ -192,7 +191,6 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 				break;
 			}
 		}
-		free(table);
 	}
 
 out:

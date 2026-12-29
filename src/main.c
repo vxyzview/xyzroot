@@ -295,6 +295,14 @@ int main(int argc, char **argv)
 	}
 	setup_dev_shm();
 
+	/* Default 64-bit path: load the guest in-process and handle
+	 * intercepted syscalls with an in-process SIGSYS handler (seccomp
+	 * RET_TRAP), with no ptrace attachment.  Returns -1 when the
+	 * environment requires the ptrace path. */
+	int sysrc = xyz_try_systrap_main(argv[cmd_start], argv + cmd_start);
+	if (sysrc >= 0)
+		return sysrc;
+
 	/* If someone already installed a SIGSYS handler (e.g. an outer
 	 * seccomp RET_TRAP sandbox), use TRACEME/SIGSTOP so the nested
 	 * compatibility path keeps working.  Otherwise attach with

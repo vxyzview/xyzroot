@@ -10,6 +10,8 @@
 #include <sys/ptrace.h>
 #include <sys/uio.h>
 
+int xyz_mem_self = 0;
+
 static int peek_words(pid_t tid, unsigned long addr, void *buf, size_t len)
 {
 	unsigned char *out = buf;
@@ -73,6 +75,10 @@ int xyz_mem_read(pid_t tid, unsigned long addr, void *buf, size_t len)
 		return 0;
 	if (addr == 0)
 		return -EFAULT;
+	if (xyz_mem_self) {
+		memcpy(buf, (const void *)addr, len);
+		return 0;
+	}
 	struct iovec li = { .iov_base = buf, .iov_len = len };
 	struct iovec ri = { .iov_base = (void *)addr, .iov_len = len };
 	ssize_t n = process_vm_readv(tid, &li, 1, &ri, 1, 0);
@@ -87,6 +93,10 @@ int xyz_mem_write(pid_t tid, unsigned long addr, const void *buf, size_t len)
 		return 0;
 	if (addr == 0)
 		return -EFAULT;
+	if (xyz_mem_self) {
+		memcpy((void *)addr, buf, len);
+		return 0;
+	}
 	struct iovec li = { .iov_base = (void *)buf, .iov_len = len };
 	struct iovec ri = { .iov_base = (void *)addr, .iov_len = len };
 	ssize_t n = process_vm_writev(tid, &li, 1, &ri, 1, 0);

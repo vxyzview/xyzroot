@@ -1,13 +1,16 @@
 /*
  * ptrace supervisor and syscall interception.
  *
- * Three execution modes:
- *   1. MODE_SECCOMP: the child has our seccomp-BPF filter installed, so the
+ * Execution modes:
+ *   1. MODE_SYSTRAP: the engine loads the guest in-process and handles
+ *      intercepted syscalls in an in-process SIGSYS handler (seccomp
+ *      RET_TRAP).  There is no ptrace attachment at all.
+ *   2. MODE_SECCOMP: the child has our seccomp-BPF filter installed, so the
  *      kernel only stops it (PTRACE_EVENT_SECCOMP) on syscalls in our table.
  *      Non-path syscalls run with zero ptrace overhead.
- *   2. MODE_PTRACE: seccomp could not be installed; every syscall is traced
+ *   3. MODE_PTRACE: seccomp could not be installed; every syscall is traced
  *      with PTRACE_SYSCALL.  Still correct, just slower.
- *   3. MODE_NESTED: the engine itself is running inside another seccomp
+ *   4. MODE_NESTED: the engine itself is running inside another seccomp
  *      RET_TRAP sandbox that intercepts our tracee's syscalls.  The engine
  *      forwards SIGSYS and re-applies its translated arguments at the
  *      signal-delivery stop so the outer handler emulates the syscall.
@@ -17,13 +20,17 @@
 
 #include <elf.h>
 #include <limits.h>
+#include <sched.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
+
+extern char **environ;
 
 #ifndef SYS_SECCOMP
 #define SYS_SECCOMP 1
@@ -50,6 +57,7 @@ enum trace_mode {
 	MODE_PTRACE = 0,
 	MODE_SECCOMP = 1,
 	MODE_NESTED = 2,
+	MODE_SYSTRAP = 3,
 };
 
 enum nested_phase {
@@ -89,12 +97,13 @@ struct tid_state {
 	unsigned long post_addr3;
 	size_t post_size;
 
-	unsigned char block_inline[512];
+	unsigned char block_inline[2 * XYZ_PATH_MAX];
 	unsigned char *block;
 	size_t block_len;
 	int block_heap;
 	size_t path_off[2];
 	int path_arg[2];
+	int path_passthrough[2];
 	int npaths;
 	int has_argv;
 	size_t argv_off;
@@ -134,6 +143,18 @@ static int g_seccomp_first = 0;
 static int g_kernel_seccomp_first = 0;
 static int g_started;
 static int g_nested_notrap[XYZ_SC_COUNT];
+int xyz_systrap_active = 0;
+#if defined(__x86_64__) || defined(__aarch64__)
+static unsigned long g_engine_tls;
+static struct xyz_ip_range g_exec_ranges[64];
+static int g_exec_range_count;
+static int g_systrap_lock;
+static pid_t g_systrap_lock_owner;
+static struct sigaction g_saved_sigsys;
+static int g_have_saved_sigsys;
+static unsigned long g_st_argv[1024];
+static unsigned long g_st_envp[1024];
+#endif
 
 /* Executable ranges belonging to an outer seccomp sandbox (only used in
  * MODE_NESTED, where its handler runs in our tracee). */
@@ -201,11 +222,15 @@ static unsigned char *alloc_block(struct tid_state *st, size_t len)
 static void clear_pending(struct tid_state *st)
 {
 	release_block(st);
-	free(st->argv_slots);
-	st->argv_slots = NULL;
+	if (st->argv_slots) {
+		free(st->argv_slots);
+		st->argv_slots = NULL;
+	}
 	st->n_argv_slots = 0;
 	st->sc_valid = 0;
 	st->npaths = 0;
+	st->path_passthrough[0] = 0;
+	st->path_passthrough[1] = 0;
 	st->has_argv = 0;
 	st->modified = 0;
 	st->need_exit = 0;
@@ -483,16 +508,14 @@ static int is_write_intent(pid_t tid, enum xyz_sc_id id,
 /* Exec rewriting                                                      */
 /* ------------------------------------------------------------------ */
 
-static int read_argv(pid_t tid, unsigned long argv_addr,
-		      unsigned long **argv_out, int *argc_out)
+static int read_ptr_array(pid_t tid, unsigned long argv_addr,
+			   unsigned long *out, int cap, int *argc_out)
 {
-	if (!argv_addr)
-		return -EFAULT;
-	const int cap = 1024;
-	/* Single-threaded tracer; prepare_exec_block consumes the result
-	 * before another event is handled, so a static buffer avoids
-	 * malloc/free on every exec. */
-	static unsigned long argv[1024];
+	if (!argv_addr) {
+		out[0] = 0;
+		*argc_out = 0;
+		return 0;
+	}
 	long page_size = sysconf(_SC_PAGESIZE);
 	if (page_size <= 0)
 		page_size = 4096;
@@ -514,9 +537,8 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 				  batch * sizeof(unsigned long)) < 0)
 			return -EFAULT;
 		for (size_t i = 0; i < batch; i++) {
-			argv[argc] = tmp[i];
+			out[argc] = tmp[i];
 			if (tmp[i] == 0) {
-				*argv_out = argv;
 				*argc_out = argc;
 				return 0;
 			}
@@ -526,6 +548,20 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 		}
 	}
 	return -E2BIG;
+}
+
+static int read_argv(pid_t tid, unsigned long argv_addr,
+		      unsigned long **argv_out, int *argc_out)
+{
+	/* Single-threaded tracer; prepare_exec_block consumes the result
+	 * before another event is handled, so a static buffer avoids
+	 * malloc/free on every exec. */
+	static unsigned long argv[1024];
+	int rc = read_ptr_array(tid, argv_addr, argv, 1024, argc_out);
+	if (rc < 0)
+		return rc;
+	*argv_out = argv;
+	return 0;
 }
 
 static int is_glibc_loader(const char *interp)
@@ -1074,6 +1110,20 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 				break;
 			}
 
+			int is_exe_link =
+				(strcmp(guest_path[i], "/proc/self/exe") == 0 ||
+				 strcmp(guest_path[i],
+					"/proc/thread-self/exe") == 0);
+			if (g_mode == MODE_SYSTRAP && res.passthrough &&
+			    is_exe_link && id != XYZ_SC_readlink &&
+			    id != XYZ_SC_readlinkat && xyz_self_exe_host[0]) {
+				copy_str(res.host, sizeof(res.host),
+					  xyz_self_exe_host);
+				res.passthrough = 0;
+			}
+			if (i < 2)
+				st->path_passthrough[i] = res.passthrough;
+
 			if (res.loc >= 0 && xyz_root.binds[res.loc].ro &&
 			    is_write_intent(tid, (enum xyz_sc_id)id, info,
 					     regs)) {
@@ -1081,7 +1131,7 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 				break;
 			}
 
-			if (is_exec) {
+			if (is_exec && g_mode != MODE_SYSTRAP) {
 				unsigned long argv_arg =
 					(id == XYZ_SC_execve) ? 1 : 2;
 				char concrete[XYZ_PATH_MAX];
@@ -1174,10 +1224,8 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 /* Finishing a syscall                                                */
 /* ------------------------------------------------------------------ */
 
-static void finish_syscall(pid_t tid, struct tid_state *st,
-			    const struct xyz_regs *cur)
+static long finish_result(pid_t tid, struct tid_state *st, long ret)
 {
-	long ret = xyz_regs_ret(cur);
 	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
 
 	if (st->force_error) {
@@ -1298,6 +1346,13 @@ static void finish_syscall(pid_t tid, struct tid_state *st,
 		cwd_clear_all();
 	if (st->invalidates && ret == 0)
 		xyz_cache_clear();
+	return ret;
+}
+
+static void finish_syscall(pid_t tid, struct tid_state *st,
+			    const struct xyz_regs *cur)
+{
+	long ret = finish_result(tid, st, xyz_regs_ret(cur));
 
 	if (st->modified) {
 		struct xyz_regs out = st->orig_regs;
@@ -1577,6 +1632,341 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 	}
 	resume_plain(tid, st, sig);
 }
+
+/* ------------------------------------------------------------------ */
+/* In-process seccomp RET_TRAP mode (no ptrace)                        */
+/* ------------------------------------------------------------------ */
+
+#if defined(__x86_64__) || defined(__aarch64__)
+
+static void systrap_sigsys(int sig, siginfo_t *si, void *ucp);
+
+static int capture_exec_ranges(void)
+{
+	FILE *f = fopen("/proc/self/maps", "r");
+	if (!f)
+		return -errno;
+	char line[1024];
+	g_exec_range_count = 0;
+	while (fgets(line, sizeof(line), f) &&
+	       g_exec_range_count < (int)(sizeof(g_exec_ranges) /
+					   sizeof(g_exec_ranges[0]))) {
+		unsigned long start = 0, end = 0;
+		char perms[8];
+		if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3)
+			continue;
+		if (end <= start || perms[2] != 'x')
+			continue;
+		g_exec_ranges[g_exec_range_count].start = start;
+		g_exec_ranges[g_exec_range_count].end = end;
+		g_exec_range_count++;
+	}
+	fclose(f);
+	return g_exec_range_count > 0 ? 0 : -EINVAL;
+}
+
+static int setup_systrap_handler(void)
+{
+	size_t alt_size = 256 * 1024;
+	void *alt = mmap(NULL, alt_size, PROT_READ | PROT_WRITE,
+			  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (alt == MAP_FAILED)
+		return -errno;
+	stack_t ss;
+	memset(&ss, 0, sizeof(ss));
+	ss.ss_sp = alt;
+	ss.ss_size = alt_size;
+	if (sigaltstack(&ss, NULL) != 0) {
+		int err = -errno;
+		munmap(alt, alt_size);
+		return err;
+	}
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_sigaction = systrap_sigsys;
+	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigfillset(&sa.sa_mask);
+	if (sigaction(SIGSYS, &sa, &g_saved_sigsys) != 0) {
+		int err = -errno;
+		munmap(alt, alt_size);
+		return err;
+	}
+	g_have_saved_sigsys = 1;
+	return 0;
+}
+
+static void systrap_restore_handler(void)
+{
+	if (g_have_saved_sigsys) {
+		(void)sigaction(SIGSYS, &g_saved_sigsys, NULL);
+		g_have_saved_sigsys = 0;
+	}
+}
+
+static void systrap_fail(const char *cmd, int err)
+{
+	fprintf(stderr, "xyzroot: cannot exec %s: %s\n",
+		cmd ? cmd : "(null)", strerror(err));
+	fflush(stderr);
+	exit((err == ENOENT || err == ENOTDIR) ? 127 : 126);
+}
+
+static long systrap_handle_exec(pid_t tid, struct tid_state *st,
+				 const struct xyz_regs *regs)
+{
+	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
+	if (!info || st->npaths < 1 || !st->block)
+		return -ENOENT;
+	const char *host_path = (const char *)(st->block + st->path_off[0]);
+	struct stat sb;
+	if (stat(host_path, &sb) != 0)
+		return -errno;
+	if (S_ISDIR(sb.st_mode))
+		return -EACCES;
+	if (access(host_path, X_OK) != 0)
+		return -errno;
+	int path_arg = info->path_arg[0];
+	char guest_path[XYZ_PATH_MAX];
+	size_t glen = 0;
+	int er = xyz_read_cstr(tid, xyz_regs_arg(regs, path_arg),
+				guest_path, sizeof(guest_path), &glen);
+	if (er < 0)
+		return er;
+	if (glen == 0)
+		return -ENOENT;
+
+	unsigned long argv_addr = xyz_regs_arg(regs,
+		st->sc_id == XYZ_SC_execve ? 1 : 2);
+	unsigned long envp_addr = xyz_regs_arg(regs,
+		st->sc_id == XYZ_SC_execve ? 2 : 3);
+	int argc = 0, envc = 0;
+	int rc = read_ptr_array(tid, argv_addr, g_st_argv, 1024, &argc);
+	if (rc < 0)
+		return rc;
+	if (argc < 1024)
+		g_st_argv[argc] = 0;
+	rc = read_ptr_array(tid, envp_addr, g_st_envp, 1024, &envc);
+	if (rc < 0)
+		return rc;
+	if (envc < 1024)
+		g_st_envp[envc] = 0;
+
+	return xyz_loader_exec(host_path, guest_path,
+				(char *const *)g_st_argv,
+				(char *const *)g_st_envp);
+}
+
+static void systrap_handle(void *ucp)
+{
+	struct xyz_regs regs;
+	xyz_uc_get_regs(ucp, &regs);
+	pid_t tid = getpid();
+	struct tid_state *st = &g_tids[0];
+	g_mode = MODE_SYSTRAP;
+
+	/* Turn CLONE_VFORK clones into fork-like clones.  The child resumes
+	 * the guest through the ordinary signal return path (with return
+	 * value 0), so the vfork parent is never left sleeping on an exec
+	 * that we perform in-process. */
+	int nr = (int)xyz_regs_nr(&regs);
+	if (nr == SYS_clone) {
+		unsigned long flags = xyz_regs_arg(&regs, 0);
+		if (flags & CLONE_VFORK) {
+			unsigned long nf = flags &
+				~(unsigned long)(CLONE_VM | CLONE_VFORK);
+			long r = xyz_raw_syscall((long)SYS_clone,
+				(long)nf,
+				(long)xyz_regs_arg(&regs, 1),
+				(long)xyz_regs_arg(&regs, 2),
+				(long)xyz_regs_arg(&regs, 3),
+				(long)xyz_regs_arg(&regs, 4), 0);
+			xyz_uc_set_ret(ucp, r);
+			return;
+		}
+	}
+#ifdef SYS_vfork
+	if (nr == SYS_vfork) {
+		long r = xyz_raw_syscall((long)SYS_clone, SIGCHLD,
+					  0, 0, 0, 0, 0);
+		xyz_uc_set_ret(ucp, r);
+		return;
+	}
+#endif
+
+	int handled = prepare_syscall(tid, st, &regs);
+	if (!handled) {
+		xyz_uc_set_ret(ucp, -ENOSYS);
+		return;
+	}
+	if (st->force_error) {
+		long ret = finish_result(tid, st, st->force_error);
+		clear_pending(st);
+		xyz_uc_set_ret(ucp, ret);
+		return;
+	}
+	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
+	if (info && info->is_exec) {
+		long ret = systrap_handle_exec(tid, st, &regs);
+		clear_pending(st);
+		xyz_uc_set_ret(ucp, ret);
+		return;
+	}
+	if (st->synth_ret) {
+		clear_pending(st);
+		xyz_uc_set_ret(ucp, st->synth_value);
+		return;
+	}
+	if (info && (st->sc_id == XYZ_SC_readlink ||
+		      st->sc_id == XYZ_SC_readlinkat) &&
+	    st->path_passthrough[0] && xyz_self_exe_guest[0]) {
+		char gp[XYZ_PATH_MAX];
+		size_t gl = 0;
+		int parg = info->path_arg[0];
+		if (xyz_read_cstr(tid, xyz_regs_arg(&st->orig_regs, parg),
+				   gp, sizeof(gp), &gl) == 0 &&
+		    (strcmp(gp, "/proc/self/exe") == 0 ||
+		     strcmp(gp, "/proc/thread-self/exe") == 0)) {
+			unsigned long baddr =
+				xyz_regs_arg(&st->orig_regs, info->buf_arg);
+			unsigned long bsize =
+				xyz_regs_arg(&st->orig_regs,
+					      info->readlink_size_arg);
+			size_t len = strlen(xyz_self_exe_guest);
+			if (len > bsize)
+				len = bsize;
+			if (len > 0 && xyz_mem_write(tid, baddr,
+						      xyz_self_exe_guest,
+						      len) < 0) {
+				clear_pending(st);
+				xyz_uc_set_ret(ucp, -EFAULT);
+				return;
+			}
+			clear_pending(st);
+			xyz_uc_set_ret(ucp, (long)len);
+			return;
+		}
+	}
+	long a[6];
+	for (int i = 0; i < 6; i++)
+		a[i] = (long)xyz_regs_arg(&st->orig_regs, i);
+	if (st->block) {
+		for (int i = 0; i < st->npaths; i++) {
+			int ai = st->path_arg[i];
+			if (ai >= 0 && ai < 6)
+				a[ai] = (long)(st->block +
+						st->path_off[i]);
+		}
+	}
+	long raw = xyz_raw_syscall((long)xyz_regs_nr(&st->orig_regs),
+				    a[0], a[1], a[2], a[3], a[4], a[5]);
+	long ret = finish_result(tid, st, raw);
+	clear_pending(st);
+	xyz_uc_set_ret(ucp, ret);
+}
+
+static void __attribute__((no_stack_protector))
+systrap_sigsys(int sig, siginfo_t *si, void *ucp)
+{
+	(void)sig;
+	(void)si;
+	unsigned long guest_tls = xyz_tls_get();
+	xyz_tls_set(g_engine_tls);
+	pid_t me = getpid();
+	if (__atomic_load_n(&g_systrap_lock, __ATOMIC_ACQUIRE) &&
+	    __atomic_load_n(&g_systrap_lock_owner, __ATOMIC_RELAXED) != me)
+		__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
+	while (__atomic_exchange_n(&g_systrap_lock, 1,
+				    __ATOMIC_ACQUIRE) != 0) {
+		__asm__ __volatile__("" ::: "memory");
+	}
+	g_systrap_lock_owner = me;
+	systrap_handle(ucp);
+	__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
+	xyz_tls_set(guest_tls);
+}
+
+int xyz_try_systrap_main(const char *cmd, char **guest_argv)
+{
+	if (getenv("XYZROOT_NO_SYSTRAP") || getenv("XYZROOT_NO_SECCOMP"))
+		return -1;
+	struct sigaction old_sa;
+	if (sigaction(SIGSYS, NULL, &old_sa) == 0 &&
+	    old_sa.sa_handler != SIG_DFL &&
+	    old_sa.sa_handler != SIG_IGN)
+		return -1;
+
+	g_engine_tls = xyz_tls_get();
+	xyz_mem_self = 1;
+	g_mode = MODE_SYSTRAP;
+	g_restore_regs = 0;
+
+	if (capture_exec_ranges() < 0) {
+		xyz_mem_self = 0;
+		g_mode = MODE_PTRACE;
+		return -1;
+	}
+	int hr = setup_systrap_handler();
+	if (hr < 0) {
+		xyz_mem_self = 0;
+		g_mode = MODE_PTRACE;
+		return -1;
+	}
+
+	char host_cwd[XYZ_PATH_MAX];
+	char guest_cwd[XYZ_PATH_MAX];
+	if (!getcwd(host_cwd, sizeof(host_cwd)) ||
+	    xyz_map_host_to_guest(host_cwd, guest_cwd,
+				   sizeof(guest_cwd)) != 0) {
+		if (chdir(xyz_root.host) != 0)
+			systrap_fail(cmd, errno);
+		strcpy(guest_cwd, "/");
+	}
+
+	struct xyz_resolved res;
+	int rr = xyz_resolve(guest_cwd, cmd, 1, &res);
+	if (rr < 0)
+		systrap_fail(cmd, -rr);
+	if (access(res.host, X_OK) != 0)
+		systrap_fail(cmd, errno);
+
+	unsigned long entry = 0, sp = 0;
+	int lr = xyz_loader_prepare(res.host, cmd, guest_argv, environ,
+				     &entry, &sp);
+	if (lr == -EEXIST || lr == -ENOSYS) {
+		systrap_restore_handler();
+		xyz_mem_self = 0;
+		g_mode = MODE_PTRACE;
+		g_started = 0;
+		return -1;
+	}
+	if (lr < 0)
+		systrap_fail(cmd, -lr);
+
+	int fr = xyz_filter_install_mode(1, g_exec_ranges,
+					  g_exec_range_count);
+	if (fr < 0) {
+		systrap_restore_handler();
+		xyz_mem_self = 0;
+		g_mode = MODE_PTRACE;
+		g_started = 0;
+		return -1;
+	}
+
+	xyz_systrap_active = 1;
+	g_started = 1;
+	xyz_jump_to_guest(entry, sp);
+}
+
+#else /* 32-bit ABIs use the ptrace engine */
+
+int xyz_try_systrap_main(const char *cmd, char **guest_argv)
+{
+	(void)cmd;
+	(void)guest_argv;
+	return -1;
+}
+
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Main loop                                                            */

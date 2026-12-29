@@ -170,8 +170,16 @@ int xyz_patch_statx(pid_t tid, unsigned long addr);
 /* ------------------------------------------------------------------ */
 
 struct sock_filter;
+struct xyz_ip_range {
+	unsigned long start;
+	unsigned long end;
+};
 int xyz_filter_build(struct sock_filter *prog, int max);
 int xyz_filter_install(void);
+int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
+			   const struct xyz_ip_range *ranges, int nranges);
+int xyz_filter_install_mode(int use_trap, const struct xyz_ip_range *ranges,
+			     int nranges);
 
 /* ------------------------------------------------------------------ */
 /* ELF / script inspection                                             */
@@ -181,6 +189,24 @@ int xyz_filter_install(void);
  * an ELF with PT_INTERP and fills interp; 0 otherwise, negative on error. */
 int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 		      char *script_arg, size_t script_arg_cap);
+
+/* ------------------------------------------------------------------ */
+/* In-process (no-ptrace) mode and ELF loader                         */
+/* ------------------------------------------------------------------ */
+
+extern int xyz_systrap_active;
+extern int xyz_mem_self;
+extern char xyz_self_exe_host[XYZ_PATH_MAX];
+extern char xyz_self_exe_guest[XYZ_PATH_MAX];
+
+int xyz_try_systrap_main(const char *cmd, char **guest_argv);
+int xyz_loader_prepare(const char *host_path, const char *guest_path,
+			char *const argv[], char *const envp[],
+			unsigned long *entry_out, unsigned long *sp_out);
+int xyz_loader_exec(const char *host_path, const char *guest_path,
+		     char *const argv[], char *const envp[]);
+void xyz_jump_to_guest(unsigned long entry, unsigned long sp)
+	__attribute__((noreturn));
 
 /* ------------------------------------------------------------------ */
 /* Logging                                                             */

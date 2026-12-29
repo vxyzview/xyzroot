@@ -13,7 +13,9 @@
 #include <elf.h>
 #include <stdint.h>
 #include <sys/ptrace.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
+#include <ucontext.h>
 
 #if defined(__aarch64__)
 
@@ -258,5 +260,91 @@ static inline long xyz_raw_syscall(long nr, long a0, long a1, long a2,
 #define xyz_raw1(nr, a) xyz_raw_syscall((nr), (a), 0, 0, 0, 0, 0)
 #define xyz_raw2(nr, a, b) xyz_raw_syscall((nr), (a), (b), 0, 0, 0, 0)
 #define xyz_raw3(nr, a, b, c) xyz_raw_syscall((nr), (a), (b), (c), 0, 0, 0)
+
+/*
+ * In-process seccomp-RET_TRAP register access.  The handler runs with the
+ * guest's register state in the signal ucontext and must write the syscall
+ * result back there.
+ */
+static inline void xyz_uc_get_regs(void *ucp, struct xyz_regs *r)
+{
+	memset(r, 0, sizeof(*r));
+#if defined(__x86_64__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	greg_t *g = uc->uc_mcontext.gregs;
+	r->raw.u.r8 = (unsigned long)g[REG_R8];
+	r->raw.u.r9 = (unsigned long)g[REG_R9];
+	r->raw.u.r10 = (unsigned long)g[REG_R10];
+	r->raw.u.r11 = (unsigned long)g[REG_R11];
+	r->raw.u.r12 = (unsigned long)g[REG_R12];
+	r->raw.u.r13 = (unsigned long)g[REG_R13];
+	r->raw.u.r14 = (unsigned long)g[REG_R14];
+	r->raw.u.r15 = (unsigned long)g[REG_R15];
+	r->raw.u.rdi = (unsigned long)g[REG_RDI];
+	r->raw.u.rsi = (unsigned long)g[REG_RSI];
+	r->raw.u.rbp = (unsigned long)g[REG_RBP];
+	r->raw.u.rbx = (unsigned long)g[REG_RBX];
+	r->raw.u.rdx = (unsigned long)g[REG_RDX];
+	r->raw.u.rax = (unsigned long)g[REG_RAX];
+	r->raw.u.rcx = (unsigned long)g[REG_RCX];
+	r->raw.u.rsp = (unsigned long)g[REG_RSP];
+	r->raw.u.rip = (unsigned long)g[REG_RIP];
+	r->raw.u.eflags = (unsigned long)g[REG_EFL];
+	/* At SIGSYS delivery the kernel rolled rax back to orig_ax, which is
+	 * the syscall number. */
+	r->raw.u.orig_rax = (unsigned long)g[REG_RAX];
+#elif defined(__aarch64__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	for (int i = 0; i < 31; i++)
+		r->raw.regs[i] = (uint64_t)uc->uc_mcontext.regs[i];
+	r->raw.sp = (uint64_t)uc->uc_mcontext.sp;
+	r->raw.pc = (uint64_t)uc->uc_mcontext.pc;
+	r->raw.pstate = (uint64_t)uc->uc_mcontext.pstate;
+#else
+	(void)ucp;
+#endif
+}
+
+static inline void xyz_uc_set_ret(void *ucp, long ret)
+{
+#if defined(__x86_64__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	uc->uc_mcontext.gregs[REG_RAX] = (greg_t)ret;
+#elif defined(__aarch64__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	uc->uc_mcontext.regs[0] = (unsigned long)ret;
+#else
+	(void)ucp;
+	(void)ret;
+#endif
+}
+
+/* Save/switch the thread pointer so an in-process SIGSYS handler can run
+ * engine libc code while the guest's libc owns the normal TLS slot. */
+static inline unsigned long xyz_tls_get(void)
+{
+#if defined(__x86_64__)
+	unsigned long v = 0;
+	(void)xyz_raw_syscall(SYS_arch_prctl, 0x1003, (long)&v, 0, 0, 0, 0);
+	return v;
+#elif defined(__aarch64__)
+	unsigned long v;
+	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
+	return v;
+#else
+	return 0;
+#endif
+}
+
+static inline void xyz_tls_set(unsigned long v)
+{
+#if defined(__x86_64__)
+	(void)xyz_raw_syscall(SYS_arch_prctl, 0x1002, (long)v, 0, 0, 0, 0);
+#elif defined(__aarch64__)
+	__asm__ volatile("msr tpidr_el0, %0" :: "r"(v));
+#else
+	(void)v;
+#endif
+}
 
 #endif /* XYZ_ARCH_H */

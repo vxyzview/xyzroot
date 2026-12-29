@@ -14,7 +14,7 @@ jobs:
     name: Host x86_64 build, tests and benchmark
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install test dependencies
         run: |
@@ -37,7 +37,7 @@ jobs:
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
       - name: Checkout xyzterm for the tawcroot benchmark
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: vxyzview/xyzterm
           path: .ci/xyzterm
@@ -66,7 +66,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-host-x86_64
@@ -77,7 +77,7 @@ jobs:
     name: Android build (all four ABIs, API 26)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Android NDK r30
         id: ndk
@@ -127,17 +127,17 @@ jobs:
             -o build/emulator/child-x86-static tests/emulator/child.c
           ls -l build/emulator
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-jnilibs
           path: build/android/jniLibs/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-static-jnilibs
           path: build/android-static/jniLibs/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: emulator-fixtures
           path: build/emulator/
@@ -147,9 +147,9 @@ jobs:
     needs: android-build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: android-static-jnilibs
           path: build/android/jniLibs
@@ -169,7 +169,7 @@ jobs:
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
 
       - name: Checkout xyzterm for the tawcroot benchmark
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: vxyzview/xyzterm
           path: .ci/xyzterm
@@ -197,7 +197,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-android-x86-64
@@ -209,12 +209,12 @@ jobs:
     needs: android-build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: android-static-jnilibs
           path: build/android/jniLibs
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: emulator-fixtures
           path: build/emulator
@@ -250,14 +250,14 @@ jobs:
       matrix:
         api-level: [26, 30]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: android-jnilibs
           path: build/android/jniLibs
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: emulator-fixtures
           path: build/emulator
@@ -279,6 +279,6 @@ jobs:
           arch: x86_64
           profile: pixel
           disable-animations: true
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          emulator-options: -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot -gpu swiftshader_indirect
           script: |
             bash tests/emulator-run.sh
