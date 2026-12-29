@@ -146,7 +146,7 @@ static int g_kernel_seccomp_first = 0;
 static int g_started;
 static int g_nested_notrap[XYZ_SC_COUNT];
 int xyz_systrap_active = 0;
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 static unsigned long g_engine_tls;
 static struct xyz_ip_range g_exec_ranges[64];
 static int g_exec_range_count;
@@ -781,6 +781,7 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 				const struct xyz_regs *regs,
 				const struct xyz_sc_info *info, int id)
 {
+#if defined(__x86_64__) || defined(__aarch64__)
 	if (g_mode != MODE_SECCOMP)
 		return 0;
 	if (id != XYZ_SC_readlink && id != XYZ_SC_readlinkat)
@@ -859,6 +860,14 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 	st->synth_ret = 1;
 	st->synth_value = (long)wlen;
 	return 1;
+#else
+	(void)tid;
+	(void)st;
+	(void)regs;
+	(void)info;
+	(void)id;
+	return 0;
+#endif
 }
 
 /*
@@ -1656,7 +1665,7 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 /* In-process seccomp RET_TRAP mode (no ptrace)                        */
 /* ------------------------------------------------------------------ */
 
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 
 static void systrap_sigsys(int sig, siginfo_t *si, void *ucp);
 
@@ -1810,7 +1819,7 @@ static long systrap_handle_exec(pid_t tid, struct tid_state *st,
 
 void xyz_systrap_restore_mask(void)
 {
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 	if (g_have_guest_sigmask) {
 		sigprocmask(SIG_SETMASK, &g_guest_sigmask, NULL);
 		g_have_guest_sigmask = 0;
@@ -1824,7 +1833,7 @@ static int systrap_handle(void *ucp, pid_t tid)
 	xyz_uc_get_regs(ucp, &regs);
 	struct tid_state *st = &g_tids[0];
 	g_mode = MODE_SYSTRAP;
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 	ucontext_t *uc = (ucontext_t *)ucp;
 	g_guest_sigmask = uc->uc_sigmask;
 	g_have_guest_sigmask = 1;
@@ -2046,7 +2055,7 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	xyz_jump_to_guest(entry, sp);
 }
 
-#else /* 32-bit ABIs use the ptrace engine */
+#else /* 32-bit i386 uses the ptrace engine */
 
 int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 {

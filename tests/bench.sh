@@ -50,11 +50,14 @@ for a in sh cat true find; do ln -sf busybox "$ROOT/bin/$a"; done
 printf 'xyzroot-benchmark\n' > "$ROOT/etc/hostname"
 ln -sf /etc/hostname "$ROOT/linkabs"
 CC=${CC:-clang}
+BENCH_CFLAGS=${BENCH_CFLAGS:-}
 if ! command -v "$CC" >/dev/null 2>&1; then
 	echo "bench.sh: compiler '$CC' not found; cannot build benchprobe" >&2
 	exit 2
 fi
-if ! "$CC" -static -O2 -Wall -Wextra -Werror -o "$ROOT/bin/benchprobe" \
+# shellcheck disable=SC2086
+if ! "$CC" $BENCH_CFLAGS -static -O2 -Wall -Wextra -Werror \
+     -o "$ROOT/bin/benchprobe" \
      "$(cd "$(dirname "$0")" && pwd)/fixtures/benchprobe.c"; then
 	echo "bench.sh: failed to build static benchprobe with $CC" >&2
 	exit 2

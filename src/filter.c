@@ -81,13 +81,33 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 	 * pointer lies in one of the engine's executable mappings so path
 	 * resolution and raw-syscall emulation do not recursively trap.
 	 */
-	if (use_trap && ranges && nranges > 0 &&
-	    sizeof(unsigned long) == 8) {
+	if (use_trap && ranges && nranges > 0) {
 		for (int ri = 0; ri < nranges; ri++) {
 			unsigned long start = ranges[ri].start;
 			unsigned long end = ranges[ri].end;
 			if (start >= end)
 				continue;
+#if !defined(__LP64__)
+			/* 32-bit tasks only have a 32-bit instruction pointer; compare
+			 * its low word and ignore the upper seccomp_data word. */
+			if (n + 4 > max)
+				return -1;
+			int base = n;
+			prog[base + 0] = (struct sock_filter)BPF_STMT(
+				BPF_LD | BPF_W | BPF_ABS,
+				(unsigned int)offsetof(struct seccomp_data,
+							 instruction_pointer));
+			prog[base + 1] = (struct sock_filter)BPF_JUMP(
+				BPF_JMP | BPF_JGE | BPF_K,
+				(unsigned int)start, 0, 2);
+			prog[base + 2] = (struct sock_filter)BPF_JUMP(
+				BPF_JMP | BPF_JGE | BPF_K,
+				(unsigned int)end, 1, 0);
+			prog[base + 3] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+			n += 4;
+			continue;
+#else
 			if (n + 11 > max)
 				return -1;
 			unsigned int sh = (unsigned int)(start >> 32);
@@ -138,6 +158,7 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 			prog[idx] = (struct sock_filter)BPF_STMT(
 				BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 			n += 11;
+#endif
 		}
 	}
 

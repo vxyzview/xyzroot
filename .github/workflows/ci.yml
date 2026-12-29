@@ -161,6 +161,98 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: timeout 120 tests/run-tests.sh "$PWD/build/san/xyzroot-ubsan"
 
+  host-arm32:
+    name: Host arm32 (AArch32 on arm64) tests and benchmark
+    runs-on: ubuntu-26.04-arm
+    steps:
+      - name: Configure git
+        run: git config --global init.defaultBranch main
+
+      - uses: actions/checkout@v7
+
+      - name: Install Clang armhf cross libraries and tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libc6-dev-armhf-cross busybox-static proot
+          pkg=$(apt-cache pkgnames | grep -E '^libgcc-[0-9]+-dev-armhf-cross$' | sort -V | tail -1)
+          echo "installing $pkg"
+          sudo apt-get install -y "$pkg"
+
+      - name: Show toolchain versions
+        run: |
+          clang --version
+          ld.lld --version
+          uname -m
+
+      - name: Build arm32 engine, unit tests and freestanding guest
+        run: |
+          mkdir -p build/arm32
+          CROSS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf"
+          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
+          clang $CROSS $FLAGS -Wl,--image-base=0x20000000 -o build/arm32/xyzroot src/*.c
+          clang $CROSS $FLAGS -Isrc -o build/arm32/test_filter tests/unit/test_filter.c src/filter.c src/syscalls.c
+          clang $CROSS $FLAGS -Isrc -o build/arm32/test_path tests/unit/test_path.c src/path.c
+          clang --target=armv7a-linux-androideabi26 -nostdlib -static -fno-pie -marm \
+            -fno-stack-protector -fno-builtin -ffreestanding -O2 \
+            -Wall -Wextra -Werror -Wno-unused-command-line-argument \
+            -Wl,-no-pie -Wl,--build-id=none -Wl,-z,noexecstack \
+            -o build/arm32/guesttest tests/emulator/guesttest_raw.c
+
+      - name: ARM32 unit tests
+        run: |
+          build/arm32/test_filter
+          build/arm32/test_path
+
+      - name: Run arm32 engine with freestanding arm32 guest
+        run: |
+          ROOT="$PWD/build/arm-rootfs"
+          BIND="$PWD/build/arm-bind"
+          BINDRO="$PWD/build/arm-bind-ro"
+          rm -rf "$ROOT" "$BIND" "$BINDRO"
+          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND" "$BINDRO"
+          chmod 1777 "$ROOT/tmp"
+          cp build/arm32/guesttest "$ROOT/bin/guesttest"
+          printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
+          ln -s /etc/hostname "$ROOT/linkabs"
+          ln -s /etc/passwd "$ROOT/escape"
+          printf 'bind-data\n' > "$BIND/f"
+          printf 'bind-ro\n' > "$BINDRO/f"
+          chmod 755 "$ROOT/bin/guesttest"
+          echo "== default systrap (arm32)"
+          XYZROOT_EXPECT_SYSTRAP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
+          echo "== PTRACE_SEIZE seccomp fallback (arm32)"
+          XYZROOT_NO_SYSTRAP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
+          echo "== forced ptrace fallback (arm32)"
+          XYZROOT_NO_SECCOMP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
+
+      - name: Download armhf static busybox
+        run: |
+          curl -fsSL -o /tmp/busybox-armhf.deb http://ports.ubuntu.com/ubuntu-ports/pool/main/b/busybox/busybox-static_1.37.0-7ubuntu1_armhf.deb
+          dpkg-deb -x /tmp/busybox-armhf.deb /tmp/bb-armhf
+          bb=$(find /tmp/bb-armhf -name busybox -type f | head -1)
+          file "$bb"
+          "$bb" true
+          echo "$bb" > /tmp/armhf-busybox
+
+      - name: Benchmark arm32 (native, chroot, proot, xyzroot)
+        run: |
+          set -o pipefail
+          mkdir -p bench
+          BB=$(cat /tmp/armhf-busybox)
+          BUSYBOX="$BB" \
+            BENCH_CFLAGS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf -marm -fuse-ld=lld" \
+            tests/bench.sh "$PWD/build/arm32/xyzroot" 20 | tee bench/host-arm32.txt
+
+      - name: Publish arm32 benchmark summary
+        if: always()
+        run: |
+          {
+            echo "### Host arm32 benchmark"
+            echo '```'
+            cat bench/host-arm32.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   android-build:
     name: Android build (all four ABIs, API 26)
     runs-on: ubuntu-latest

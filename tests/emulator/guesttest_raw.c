@@ -15,7 +15,27 @@ typedef unsigned long u64;
 typedef unsigned int u32;
 typedef long s64;
 
-#if defined(__i386__)
+#if defined(__arm__)
+#define SYS_read 3
+#define SYS_write 4
+#define SYS_close 6
+#define SYS_execve 11
+#define SYS_chdir 12
+#define SYS_pipe 42
+#define SYS_dup2 63
+#define SYS_wait4 114
+#define SYS_clone 120
+#define SYS_getcwd 183
+#define SYS_getuid 199
+#define SYS_getgid 200
+#define SYS_geteuid 201
+#define SYS_getegid 202
+#define SYS_exit_group 248
+#define SYS_openat 322
+#define SYS_fchownat 325
+#define SYS_newfstatat 327
+#define SYS_readlinkat 332
+#elif defined(__i386__)
 #define SYS_read 3
 #define SYS_write 4
 #define SYS_close 6
@@ -70,7 +90,20 @@ static int g_pipe[2];
 static inline s64 sc6(s64 nr, s64 a0, s64 a1, s64 a2, s64 a3, s64 a4,
 		       s64 a5)
 {
-#if defined(__i386__)
+#if defined(__arm__)
+	register s64 r7 __asm__("r7") = nr;
+	register s64 r0 __asm__("r0") = a0;
+	register s64 r1 __asm__("r1") = a1;
+	register s64 r2 __asm__("r2") = a2;
+	register s64 r3 __asm__("r3") = a3;
+	register s64 r4 __asm__("r4") = a4;
+	register s64 r5 __asm__("r5") = a5;
+	__asm__ volatile("svc #0"
+			 : "+r"(r0)
+			 : "r"(r7), "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5)
+			 : "memory");
+	return r0;
+#elif defined(__i386__)
 	s64 ret;
 	(void)a5;
 	__asm__ volatile("int $0x80"
@@ -151,6 +184,32 @@ int memcmp(const void *a, const void *b, u64 n)
 	return 0;
 }
 
+static int has_env_prefix(char **envp, const char *prefix)
+{
+	u64 n = strlen(prefix);
+	if (!envp)
+		return 0;
+	for (int i = 0; envp[i]; i++)
+		if (memcmp(envp[i], prefix, n) == 0)
+			return 1;
+	return 0;
+}
+
+static int contains(const char *hay, const char *needle)
+{
+	for (; *hay; hay++) {
+		const char *h = hay;
+		const char *n = needle;
+		while (*h && *n && *h == *n) {
+			h++;
+			n++;
+		}
+		if (!*n)
+			return 1;
+	}
+	return 0;
+}
+
 static void puts_raw(const char *s)
 {
 	sc6(SYS_write, 1, (s64)s, (s64)strlen(s), 0, 0, 0);
@@ -219,7 +278,7 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	s64 sr = sc6(SYS_newfstatat, AT_FDCWD, (s64)"/etc/hostname",
 		      (s64)st, 0, 0, 0);
 	u32 suid, sgid;
-#if defined(__i386__)
+#if defined(__i386__) || defined(__arm__)
 	memcpy(&suid, st + 24, 4);
 	memcpy(&sgid, st + 28, 4);
 #else
@@ -231,6 +290,12 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	n = read_file("/linkabs", buf, sizeof(buf));
 	mark("absolute symlink resolves inside the guest root",
 	     n > 0 && memcmp(buf, "xyzroot-guest\n", 14) == 0);
+
+	if (has_env_prefix(envp, "XYZROOT_EXPECT_SYSTRAP=1")) {
+		n = read_file("/proc/self/status", buf, sizeof(buf));
+		mark("no ptrace tracer (TracerPid: 0)",
+		     n > 0 && contains(buf, "TracerPid:\t0\n"));
+	}
 
 	s64 rl = sc6(SYS_readlinkat, AT_FDCWD, (s64)"/proc/self/exe",
 		      (s64)buf, sizeof(buf), 0, 0);
@@ -330,7 +395,23 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 
 __attribute__((naked, noreturn)) void _start(void)
 {
-#if defined(__i386__)
+#if defined(__arm__)
+	__asm__ volatile(
+		"mov r3, sp\n"
+		"ldr r0, [r3]\n"
+		"add r1, r3, #4\n"
+		"add r2, r1, r0, lsl #2\n"
+		"add r2, r2, #4\n"
+		"bic sp, sp, #7\n"
+		"bl guest_main\n"
+		"mov r7, #248\n"
+		"mov r0, #0\n"
+		"svc #0\n"
+		"b .\n"
+		:
+		:
+		: "memory");
+#elif defined(__i386__)
 	__asm__ volatile(
 		"xor %%ebp, %%ebp\n"
 		"mov (%%esp), %%eax\n"

@@ -17,13 +17,23 @@
 char xyz_self_exe_host[XYZ_PATH_MAX];
 char xyz_self_exe_guest[XYZ_PATH_MAX];
 
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 
 #define XYZ_MAX_PHDRS 256
 #define XYZ_MAX_MAPS 512
 #define XYZ_MAX_AUXV 96
 #define XYZ_MAX_ARGS 1024
 #define XYZ_GUEST_STACK (8UL * 1024UL * 1024UL)
+
+#if defined(__arm__)
+typedef Elf32_Ehdr xyz_ehdr_t;
+typedef Elf32_Phdr xyz_phdr_t;
+#define XYZ_ELFCLASS ELFCLASS32
+#else
+typedef Elf64_Ehdr xyz_ehdr_t;
+typedef Elf64_Phdr xyz_phdr_t;
+#define XYZ_ELFCLASS ELFCLASS64
+#endif
 
 struct elf_loaded {
 	unsigned long bias;
@@ -61,9 +71,9 @@ static struct map_range g_engine_maps[XYZ_MAX_MAPS];
 static int g_engine_map_count;
 
 struct parsed_elf {
-	Elf64_Ehdr eh;
+	xyz_ehdr_t eh;
 	int phnum;
-	Elf64_Phdr phdrs[XYZ_MAX_PHDRS];
+	xyz_phdr_t phdrs[XYZ_MAX_PHDRS];
 	int has_interp_path;
 	char interp_name[XYZ_PATH_MAX];
 	unsigned long low;
@@ -245,20 +255,23 @@ static int resolve_in_guest(const char *path, char *host_out, size_t host_cap)
 
 static int parse_elf(int fd, struct parsed_elf *pe)
 {
-	Elf64_Ehdr eh;
+	xyz_ehdr_t eh;
 	if (pread_all(fd, &eh, sizeof(eh), 0) < 0)
 		return -ENOEXEC;
 	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
-	    eh.e_ident[EI_CLASS] != ELFCLASS64 ||
-	    eh.e_phentsize != sizeof(Elf64_Phdr) ||
+	    eh.e_ident[EI_CLASS] != XYZ_ELFCLASS ||
+	    eh.e_phentsize != sizeof(xyz_phdr_t) ||
 	    eh.e_phnum == 0 || eh.e_phnum > XYZ_MAX_PHDRS ||
 	    (eh.e_type != ET_EXEC && eh.e_type != ET_DYN))
 		return -ENOEXEC;
 #if defined(__x86_64__)
 	if (eh.e_machine != EM_X86_64)
 		return -ENOEXEC;
-#else
+#elif defined(__aarch64__)
 	if (eh.e_machine != EM_AARCH64)
+		return -ENOEXEC;
+#elif defined(__arm__)
+	if (eh.e_machine != EM_ARM)
 		return -ENOEXEC;
 #endif
 	pe->eh = eh;
@@ -266,14 +279,14 @@ static int parse_elf(int fd, struct parsed_elf *pe)
 	pe->has_interp_path = 0;
 	pe->interp_name[0] = '\0';
 	if (pread_all(fd, pe->phdrs,
-		       (size_t)eh.e_phnum * sizeof(Elf64_Phdr),
+		       (size_t)eh.e_phnum * sizeof(xyz_phdr_t),
 		       (off_t)eh.e_phoff) < 0)
 		return -ENOEXEC;
 
 	unsigned long page = page_size();
 	unsigned long low = ~0UL, high = 0;
 	for (int i = 0; i < pe->phnum; i++) {
-		Elf64_Phdr *ph = &pe->phdrs[i];
+		xyz_phdr_t *ph = &pe->phdrs[i];
 		if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
 			continue;
 		if (ph->p_filesz > ph->p_memsz ||
@@ -294,7 +307,7 @@ static int parse_elf(int fd, struct parsed_elf *pe)
 	pe->high = high;
 
 	for (int i = 0; i < pe->phnum; i++) {
-		Elf64_Phdr *ph = &pe->phdrs[i];
+		xyz_phdr_t *ph = &pe->phdrs[i];
 		if (ph->p_type != PT_INTERP || ph->p_filesz == 0)
 			continue;
 		size_t n = ph->p_filesz;
@@ -311,10 +324,10 @@ static int parse_elf(int fd, struct parsed_elf *pe)
 
 static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 {
-	const Elf64_Ehdr *ehp = &pe->eh;
+	const xyz_ehdr_t *ehp = &pe->eh;
 	if (memcmp(ehp->e_ident, ELFMAG, SELFMAG) != 0 ||
-	    ehp->e_ident[EI_CLASS] != ELFCLASS64 ||
-	    ehp->e_phentsize != sizeof(Elf64_Phdr) ||
+	    ehp->e_ident[EI_CLASS] != XYZ_ELFCLASS ||
+	    ehp->e_phentsize != sizeof(xyz_phdr_t) ||
 	    (ehp->e_type != ET_EXEC && ehp->e_type != ET_DYN))
 		return -ENOEXEC;
 
@@ -339,7 +352,7 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 	}
 
 	for (int i = 0; i < pe->phnum; i++) {
-		const Elf64_Phdr *p = &pe->phdrs[i];
+		const xyz_phdr_t *p = &pe->phdrs[i];
 		if (p->p_type != PT_LOAD || p->p_memsz == 0)
 			continue;
 		int prot = 0;
@@ -412,7 +425,7 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 
 	unsigned long phdr_addr = 0;
 	for (int i = 0; i < pe->phnum; i++) {
-		const Elf64_Phdr *p = &pe->phdrs[i];
+		const xyz_phdr_t *p = &pe->phdrs[i];
 		if (p->p_type == PT_LOAD &&
 		    ehp->e_phoff >= p->p_offset &&
 		    ehp->e_phoff < p->p_offset + p->p_filesz) {
@@ -456,7 +469,7 @@ static int reset_elf_writable(const struct parsed_elf *pe, unsigned long bias)
 {
 	unsigned long page = page_size();
 	for (int i = 0; i < pe->phnum; i++) {
-		const Elf64_Phdr *p = &pe->phdrs[i];
+		const xyz_phdr_t *p = &pe->phdrs[i];
 		if (p->p_type != PT_LOAD || p->p_memsz == 0 ||
 		    !(p->p_flags & PF_W))
 			continue;
@@ -844,7 +857,7 @@ void xyz_jump_to_guest(unsigned long entry, unsigned long sp)
 		:
 		: "a"(entry), "r"(sp)
 		: "memory");
-#else
+#elif defined(__aarch64__)
 	register unsigned long entry_reg __asm__("x16") = entry;
 	register unsigned long sp_reg __asm__("x17") = sp;
 	__asm__ volatile(
@@ -883,11 +896,31 @@ void xyz_jump_to_guest(unsigned long entry, unsigned long sp)
 		:
 		: "r"(entry_reg), "r"(sp_reg)
 		: "memory");
+#else /* __arm__ */
+	register unsigned long entry_reg __asm__("r12") = entry;
+	register unsigned long sp_reg __asm__("r10") = sp;
+	__asm__ volatile(
+		"mov sp, %1\n\t"
+		"mov r0, #0\n\t"
+		"mov r1, #0\n\t"
+		"mov r2, #0\n\t"
+		"mov r3, #0\n\t"
+		"mov r4, #0\n\t"
+		"mov r5, #0\n\t"
+		"mov r6, #0\n\t"
+		"mov r7, #0\n\t"
+		"mov r8, #0\n\t"
+		"mov r9, #0\n\t"
+		"mov lr, #0\n\t"
+		"bx %0\n\t"
+		:
+		: "r"(entry_reg), "r"(sp_reg)
+		: "memory");
 #endif
 	__builtin_unreachable();
 }
 
-#else /* 32-bit ABIs keep using the ptrace engine */
+#else /* 32-bit i386 keeps using the ptrace engine */
 
 int xyz_loader_prepare(const char *host_path, const char *guest_path,
 			char *const argv[], char *const envp[],

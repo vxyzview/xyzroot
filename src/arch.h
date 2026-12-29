@@ -300,6 +300,27 @@ static inline void xyz_uc_get_regs(void *ucp, struct xyz_regs *r)
 	r->raw.sp = (uint64_t)uc->uc_mcontext.sp;
 	r->raw.pc = (uint64_t)uc->uc_mcontext.pc;
 	r->raw.pstate = (uint64_t)uc->uc_mcontext.pstate;
+#elif defined(__arm__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	mcontext_t *sc = &uc->uc_mcontext;
+	r->raw.uregs[0] = sc->arm_r0;
+	r->raw.uregs[1] = sc->arm_r1;
+	r->raw.uregs[2] = sc->arm_r2;
+	r->raw.uregs[3] = sc->arm_r3;
+	r->raw.uregs[4] = sc->arm_r4;
+	r->raw.uregs[5] = sc->arm_r5;
+	r->raw.uregs[6] = sc->arm_r6;
+	r->raw.uregs[7] = sc->arm_r7;
+	r->raw.uregs[8] = sc->arm_r8;
+	r->raw.uregs[9] = sc->arm_r9;
+	r->raw.uregs[10] = sc->arm_r10;
+	r->raw.uregs[11] = sc->arm_fp;
+	r->raw.uregs[12] = sc->arm_ip;
+	r->raw.uregs[13] = sc->arm_sp;
+	r->raw.uregs[14] = sc->arm_lr;
+	r->raw.uregs[15] = sc->arm_pc;
+	r->raw.uregs[16] = sc->arm_cpsr;
+	r->raw.uregs[17] = 0;
 #else
 	(void)ucp;
 #endif
@@ -337,6 +358,9 @@ static inline void xyz_uc_set_ret(void *ucp, long ret)
 #elif defined(__aarch64__)
 	ucontext_t *uc = (ucontext_t *)ucp;
 	uc->uc_mcontext.regs[0] = (unsigned long)ret;
+#elif defined(__arm__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	uc->uc_mcontext.arm_r0 = (unsigned long)ret;
 #else
 	(void)ucp;
 	(void)ret;
@@ -364,6 +388,10 @@ static inline unsigned long xyz_tls_get(void)
 	unsigned long v;
 	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
 	return v;
+#elif defined(__arm__)
+	unsigned long v;
+	__asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
+	return v;
 #else
 	return 0;
 #endif
@@ -379,6 +407,9 @@ static inline void xyz_tls_set(unsigned long v)
 	(void)xyz_raw_syscall(SYS_arch_prctl, 0x1002, (long)v, 0, 0, 0, 0);
 #elif defined(__aarch64__)
 	__asm__ volatile("msr tpidr_el0, %0" :: "r"(v));
+#elif defined(__arm__)
+	/* __ARM_NR_set_tls: private ARM syscall to write TPIDRURO. */
+	(void)xyz_raw_syscall(0x0f0005, (long)v, 0, 0, 0, 0, 0);
 #else
 	(void)v;
 #endif

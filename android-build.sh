@@ -73,7 +73,7 @@ build_abi() {
 		# guest ET_EXEC address so the in-process loader can map static
 		# guest binaries in the same address space.
 		case "$abi" in
-		arm64-v8a|x86_64)
+		arm64-v8a|armeabi-v7a|x86_64)
 			flags+=(-Wl,--image-base=0x20000000)
 			;;
 		esac
