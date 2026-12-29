@@ -121,7 +121,6 @@ run_engine() { # engine workload
 	proot) cmd=("${PROOT_CMD[@]}") ;;
 	tawcroot) cmd=("$TAWCROOT" -r "$ROOT" --) ;;
 	xyzroot) cmd=("$ENGINE" -r "$ROOT" --) ;;
-	xyzroot_ptrace) cmd=(env XYZROOT_NO_SECCOMP=1 "$ENGINE" -r "$ROOT" --) ;;
 	*) echo "bench.sh: unknown engine $eng" >&2; return 1 ;;
 	esac
 	case "$wl" in
@@ -136,7 +135,7 @@ engines=(native)
 [ "$CHROOT_OK" = 1 ] && engines+=(chroot)
 [ -n "$PROOT" ] && [ ${#PROOT_CMD[@]} -gt 0 ] && engines+=(proot)
 [ -n "$TAWCROOT" ] && engines+=(tawcroot)
-engines+=(xyzroot xyzroot_ptrace)
+engines+=(xyzroot)
 
 engine_label() {
 	case "$1" in
@@ -145,7 +144,6 @@ engine_label() {
 	proot) echo "proot" ;;
 	tawcroot) echo "tawcroot" ;;
 	xyzroot) echo "xyzroot" ;;
-	xyzroot_ptrace) echo "xyzroot (ptrace)" ;;
 	esac
 }
 
