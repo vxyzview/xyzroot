@@ -729,6 +729,9 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 
 	*entry_out = has_interp ? interp_elf.entry : main_elf.entry;
 	*sp_out = sp;
+	if (xyz_debug)
+		xyz_log("loader ready: entry=%lx sp=%lx",
+			 (unsigned long)*entry_out, (unsigned long)sp);
 	return 0;
 }
 

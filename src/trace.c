@@ -1715,7 +1715,8 @@ static void debug_crash_handler(int sig, siginfo_t *si, void *ucp)
 	dbg_hex_line("CRASH pid=",
 		      (unsigned long)xyz_raw_syscall(SYS_getpid, 0, 0,
 						      0, 0, 0, 0),
-		      0, 0);
+		      (unsigned long)uc->uc_mcontext.regs[6],
+		      (unsigned long)uc->uc_mcontext.regs[1]);
 	unsigned long fault = (unsigned long)si->si_addr;
 	long fd = xyz_raw_syscall(SYS_openat, AT_FDCWD,
 				   (long)"/proc/self/maps",
