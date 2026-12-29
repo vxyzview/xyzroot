@@ -15,6 +15,7 @@
 #   paths      sh loop running `cat /etc/hostname` 200 times
 #   redirects  sh loop opening /etc/hostname by redirection 1000 times
 #   find       `find /etc/tree -type f` 10 times over a 40-file tree
+#   probe      compiled tests/fixtures/benchprobe (900x stat/open/readlink)
 #
 # Reported values are median wall-clock milliseconds per run over RUNS
 # interleaved repetitions.
@@ -47,6 +48,17 @@ cp "$BUSYBOX" "$ROOT/bin/busybox"
 chmod 755 "$ROOT/bin/busybox"
 for a in sh cat true find; do ln -sf busybox "$ROOT/bin/$a"; done
 printf 'xyzroot-benchmark\n' > "$ROOT/etc/hostname"
+ln -sf /etc/hostname "$ROOT/linkabs"
+CC=${CC:-clang}
+if ! command -v "$CC" >/dev/null 2>&1; then
+	echo "bench.sh: compiler '$CC' not found; cannot build benchprobe" >&2
+	exit 2
+fi
+if ! "$CC" -static -O2 -Wall -Wextra -Werror -o "$ROOT/bin/benchprobe" \
+     "$(cd "$(dirname "$0")" && pwd)/fixtures/benchprobe.c"; then
+	echo "bench.sh: failed to build static benchprobe with $CC" >&2
+	exit 2
+fi
 mkdir -p "$ROOT/etc/tree/a/b" "$ROOT/etc/tree/c/d"
 for i in $(seq 1 40); do
 	case $((i % 4)) in
@@ -134,6 +146,7 @@ run_engine() { # engine workload
 		paths) "$ROOT/bin/busybox" sh -c "$NATIVE_PATH_SCRIPT" ;;
 		redirects) "$ROOT/bin/busybox" sh -c "$NATIVE_REDIR_SCRIPT" ;;
 		find) "$ROOT/bin/busybox" sh -c "$NATIVE_FIND_SCRIPT" ;;
+		probe) "$ROOT/bin/benchprobe" ;;
 		esac
 		return
 		;;
@@ -149,6 +162,7 @@ run_engine() { # engine workload
 	paths) "${cmd[@]}" /bin/sh -c "$PATH_SCRIPT" ;;
 	redirects) "${cmd[@]}" /bin/sh -c "$REDIR_SCRIPT" ;;
 	find) "${cmd[@]}" /bin/sh -c "$FIND_SCRIPT" ;;
+	probe) "${cmd[@]}" /bin/benchprobe ;;
 	*) echo "bench.sh: unknown workload $wl" >&2; return 1 ;;
 	esac
 }
@@ -232,6 +246,7 @@ run_workload syscalls "shell loop, 5000 iterations"
 run_workload paths "200x cat /etc/hostname"
 run_workload redirects "1000x shell redirection open /etc/hostname"
 run_workload find "10x find /etc/tree -type f (40 files)"
+run_workload probe "compiled benchprobe: 900x stat/open/readlink"
 
 if [ "$BENCH_FAILURES" -ne 0 ]; then
 	echo
