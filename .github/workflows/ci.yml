@@ -292,8 +292,9 @@ jobs:
         run: |
           ROOT="$PWD/build/x86-rootfs"
           BIND="$PWD/build/x86-bind"
-          rm -rf "$ROOT" "$BIND"
-          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND"
+          BINDRO="$PWD/build/x86-bind-ro"
+          rm -rf "$ROOT" "$BIND" "$BINDRO"
+          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND" "$BINDRO"
           chmod 1777 "$ROOT/tmp"
           cp build/emulator/guesttest-x86-static "$ROOT/bin/guesttest"
           cp build/emulator/child-x86-static "$ROOT/bin/child"
@@ -301,11 +302,32 @@ jobs:
           ln -s /etc/hostname "$ROOT/linkabs"
           ln -s /etc/passwd "$ROOT/escape"
           printf 'bind-data\n' > "$BIND/f"
+          printf 'bind-ro\n' > "$BINDRO/f"
           chmod 755 "$ROOT/bin/guesttest" "$ROOT/bin/child"
           echo "== seccomp fast path"
-          build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
+          build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -- /bin/guesttest
           echo "== forced ptrace fallback"
-          XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
+          XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -- /bin/guesttest
+
+      - name: Run i386 bionic engine with freestanding i386 guesttest
+        run: |
+          ROOT="$PWD/build/x86-raw-rootfs"
+          BIND="$PWD/build/x86-raw-bind"
+          BINDRO="$PWD/build/x86-raw-bind-ro"
+          rm -rf "$ROOT" "$BIND" "$BINDRO"
+          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND" "$BINDRO"
+          chmod 1777 "$ROOT/tmp"
+          cp build/emulator/guesttest-x86 "$ROOT/bin/guesttest"
+          printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
+          ln -s /etc/hostname "$ROOT/linkabs"
+          ln -s /etc/passwd "$ROOT/escape"
+          printf 'bind-data\n' > "$BIND/f"
+          printf 'bind-ro\n' > "$BINDRO/f"
+          chmod 755 "$ROOT/bin/guesttest"
+          echo "== seccomp fast path (freestanding i386 guest)"
+          build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
+          echo "== forced ptrace fallback (freestanding i386 guest)"
+          XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
 
   android-emulator:
     name: Android ${{ matrix.api-level }} emulator test (${{ matrix.arch }})

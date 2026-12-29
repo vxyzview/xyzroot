@@ -142,10 +142,18 @@ run_engine() { # engine workload
 	native)
 		case "$wl" in
 		startup) "$ROOT/bin/busybox" true ;;
-		syscalls) "$ROOT/bin/busybox" sh -c "$SYSCALL_SCRIPT" ;;
-		paths) "$ROOT/bin/busybox" sh -c "$NATIVE_PATH_SCRIPT" ;;
-		redirects) "$ROOT/bin/busybox" sh -c "$NATIVE_REDIR_SCRIPT" ;;
-		find) "$ROOT/bin/busybox" sh -c "$NATIVE_FIND_SCRIPT" ;;
+		syscalls)
+			env "PATH=$ROOT/bin:$PATH" "$ROOT/bin/busybox" sh -c "$SYSCALL_SCRIPT"
+			;;
+		paths)
+			env "PATH=$ROOT/bin:$PATH" "$ROOT/bin/busybox" sh -c "$NATIVE_PATH_SCRIPT"
+			;;
+		redirects)
+			env "PATH=$ROOT/bin:$PATH" "$ROOT/bin/busybox" sh -c "$NATIVE_REDIR_SCRIPT"
+			;;
+		find)
+			env "PATH=$ROOT/bin:$PATH" "$ROOT/bin/busybox" sh -c "$NATIVE_FIND_SCRIPT"
+			;;
 		probe) "$ROOT/bin/benchprobe" "$ROOT" ;;
 		esac
 		return
