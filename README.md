@@ -149,7 +149,7 @@ Local (arm64 host, running inside the app's nested seccomp sandbox):
 - Android/bionic `arm64-v8a` builds (NDK r30 sysroot, API 26; dynamic and static): `46 passed, 0 failed` each.
 - All four ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) compile and link in both dynamic and static modes.
 
-GitHub Actions run [52522763521](https://github.com/vxyzview/xyzroot/actions/runs/52522763521) (commit `2c9d1f5`, all jobs green):
+GitHub Actions run [52525678947](https://github.com/vxyzview/xyzroot/actions/runs/52525678947) (commit `530ae3a`, all jobs green):
 
 - `host`: filter unit test, path unit tests, and `46 passed, 0 failed` for both the seccomp fast path and `XYZROOT_NO_SECCOMP=1`.
 - `android-x86-64-test`: bionic x86_64 build on the Linux kernel, `46 passed, 0 failed` in both modes.
@@ -172,64 +172,64 @@ GitHub Actions run [52522763521](https://github.com/vxyzview/xyzroot/actions/run
 | `android-emulator` | Boots Android 8.0 (API 26) and Android 11 (API 30) x86_64 emulators and runs the dynamic Android x86_64 engine with a freestanding raw-syscall x86_64 guest in both modes. The guest has no libc so it runs on Android 8.0 kernels where static bionic aborts on `MADV_WIPEONFORK` and distro musl may require AVX2. |
 
 Benchmark results (20 interleaved runs, median ms/run) from run
-[52522763521](https://github.com/vxyzview/xyzroot/actions/runs/52522763521).
+[52525678947](https://github.com/vxyzview/xyzroot/actions/runs/52525678947).
 The benchmark reports the production seccomp fast path as `xyzroot`.
 
 **Host x86_64 (glibc build)**
 
 ```
 == startup: exec /bin/true (20 runs interleaved, median ms/run, ratio vs native)
-native                   3.00 ms/run  x1.00   (min 3, max 4, mean 3.20)
-chroot                  11.00 ms/run  x3.67   (min 10, max 15, mean 11.55)
-proot                    7.00 ms/run  x2.33   (min 7, max 10, mean 7.65)
-tawcroot                 4.00 ms/run  x1.33   (min 4, max 5, mean 4.20)
-xyzroot                  5.00 ms/run  x1.67   (min 5, max 7, mean 5.25)
+native                   4.00 ms/run  x1.00   (min 3, max 4, mean 3.80)
+chroot                  12.00 ms/run  x3.00   (min 12, max 15, mean 12.25)
+proot                    8.00 ms/run  x2.00   (min 8, max 10, mean 8.20)
+tawcroot                 5.00 ms/run  x1.25   (min 4, max 5, mean 4.85)
+xyzroot                  6.00 ms/run  x1.50   (min 5, max 6, mean 5.65)
 
 == syscalls: shell loop, 5000 iterations (20 runs interleaved, median ms/run, ratio vs native)
-native                   6.00 ms/run  x1.00   (min 6, max 7, mean 6.35)
-chroot                  14.00 ms/run  x2.33   (min 13, max 14, mean 13.80)
-proot                   11.00 ms/run  x1.83   (min 11, max 11, mean 11.00)
-tawcroot                 7.00 ms/run  x1.17   (min 7, max 8, mean 7.15)
-xyzroot                  8.00 ms/run  x1.33   (min 8, max 8, mean 8.00)
+native                  11.00 ms/run  x1.00   (min 11, max 11, mean 11.00)
+chroot                  19.00 ms/run  x1.73   (min 19, max 19, mean 19.00)
+proot                   16.00 ms/run  x1.45   (min 16, max 17, mean 16.05)
+tawcroot                12.00 ms/run  x1.09   (min 12, max 13, mean 12.05)
+xyzroot                 13.00 ms/run  x1.18   (min 13, max 14, mean 13.05)
 
 == paths: 200x cat /etc/hostname (20 runs interleaved, median ms/run, ratio vs native)
-native                 136.00 ms/run  x1.00   (min 121, max 151, mean 136.15)
-chroot                 135.50 ms/run  x1.00   (min 126, max 2058, mean 233.30)
-proot                  642.50 ms/run  x4.72   (min 609, max 868, mean 655.65)
-tawcroot               245.50 ms/run  x1.81   (min 228, max 325, mean 251.50)
-xyzroot                266.00 ms/run  x1.96   (min 232, max 544, mean 287.90)
+native                 146.00 ms/run  x1.00   (min 138, max 175, mean 147.35)
+chroot                 146.50 ms/run  x1.00   (min 141, max 163, mean 147.10)
+proot                  747.50 ms/run  x5.12   (min 726, max 769, mean 747.45)
+tawcroot               270.50 ms/run  x1.85   (min 263, max 293, mean 272.85)
+xyzroot                282.00 ms/run  x1.93   (min 263, max 304, mean 281.50)
 ```
 
 **Android/bionic x86_64 static build on the Linux kernel**
 
 ```
 == startup: exec /bin/true (20 runs interleaved, median ms/run, ratio vs native)
-native                   2.00 ms/run  x1.00   (min 2, max 3, mean 2.05)
-chroot                   7.00 ms/run  x3.50   (min 7, max 8, mean 7.05)
-proot                    5.00 ms/run  x2.50   (min 4, max 6, mean 5.00)
-tawcroot                 3.00 ms/run  x1.50   (min 3, max 3, mean 3.00)
-xyzroot                  4.00 ms/run  x2.00   (min 3, max 6, mean 4.15)
+native                   4.00 ms/run  x1.00   (min 3, max 9, mean 4.15)
+chroot                  12.00 ms/run  x3.00   (min 11, max 14, mean 12.00)
+proot                    8.00 ms/run  x2.00   (min 7, max 9, mean 8.00)
+tawcroot                 4.00 ms/run  x1.00   (min 4, max 6, mean 4.45)
+xyzroot                  7.00 ms/run  x1.75   (min 6, max 9, mean 6.80)
 
 == syscalls: shell loop, 5000 iterations (20 runs interleaved, median ms/run, ratio vs native)
-native                   7.00 ms/run  x1.00   (min 7, max 7, mean 7.00)
-chroot                  12.00 ms/run  x1.71   (min 11, max 12, mean 11.85)
-proot                   10.00 ms/run  x1.43   (min 10, max 11, mean 10.30)
-tawcroot                 7.00 ms/run  x1.00   (min 7, max 8, mean 7.15)
-xyzroot                  9.00 ms/run  x1.29   (min 9, max 10, mean 9.05)
+native                   7.00 ms/run  x1.00   (min 7, max 11, mean 7.40)
+chroot                  15.50 ms/run  x2.21   (min 14, max 27, mean 16.45)
+proot                   12.00 ms/run  x1.71   (min 11, max 23, mean 13.10)
+tawcroot                 8.00 ms/run  x1.14   (min 8, max 17, mean 8.85)
+xyzroot                 11.00 ms/run  x1.57   (min 10, max 21, mean 11.60)
 
 == paths: 200x cat /etc/hostname (20 runs interleaved, median ms/run, ratio vs native)
-native                  76.50 ms/run  x1.00   (min 74, max 85, mean 77.15)
-chroot                  78.50 ms/run  x1.03   (min 76, max 85, mean 79.25)
-proot                  239.00 ms/run  x3.12   (min 232, max 268, mean 240.70)
-tawcroot               146.00 ms/run  x1.91   (min 141, max 155, mean 146.95)
-xyzroot                150.00 ms/run  x1.96   (min 128, max 178, mean 152.90)
+native                 136.00 ms/run  x1.00   (min 116, max 289, mean 144.25)
+chroot                 142.00 ms/run  x1.04   (min 124, max 617, mean 166.35)
+proot                  675.50 ms/run  x4.97   (min 602, max 1004, mean 710.20)
+tawcroot               250.00 ms/run  x1.84   (min 220, max 287, mean 251.40)
+xyzroot                257.50 ms/run  x1.89   (min 217, max 270, mean 252.55)
 ```
 
 The production seccomp fast path is much faster than proot on path-heavy
-work (about 2.4-2.7x) and is close to native. Native remains the fastest
+work (about 2.6-3.8x) and is close to native. Native remains fastest
 because it performs no interception, and tawcroot's in-process `SIGSYS`
 handler is still slightly faster than xyzroot on these microbenchmarks
-(1-2 ms on startup/syscall-only work and a few percent on path-heavy work)
+(about 1-3 ms on startup/syscall-only work and 1-3% on path-heavy work)
 because xyzroot's seccomp fast path necessarily uses ptrace to receive
 trapped syscalls and pays a ptrace stop/context switch per trapped syscall.
 A strictly ptrace-free engine would need an in-process ELF loader and

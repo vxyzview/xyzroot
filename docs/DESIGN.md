@@ -48,10 +48,14 @@ ptrace options (`PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK |
 PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
 PTRACE_O_TRACESECCOMP | PTRACE_O_EXITKILL`), and the child proceeds.
 
-The child installs our seccomp-BPF filter before `PTRACE_TRACEME` (unless
-`XYZROOT_NO_SECCOMP=1`), calls `PTRACE_TRACEME`, and raises `SIGSTOP`.
-After the tracer sets ptrace options and resumes it, the first traced syscall
-is the guest `execve` itself; no separate probe syscall is needed.
+The child installs our seccomp-BPF filter first.  On 64-bit ABIs the parent
+normally attaches with `PTRACE_SEIZE` (no `PTRACE_O_TRACEEXEC`) and releases
+the child, so the first stop is the `PTRACE_EVENT_SECCOMP` for the guest
+`execve` itself and successful execs generate no ptrace exec-event stop.
+The child falls back to `PTRACE_TRACEME` + `SIGSTOP` + `PTRACE_SYSCALL`
+(with `PTRACE_O_TRACEEXEC`) on 32-bit ABIs, when a `SIGSYS` handler already
+exists (outer `RET_TRAP` sandbox), when filter installation fails, or when
+`XYZROOT_NO_SECCOMP=1` is set.
 
 | Mode | How it is chosen | Tracing strategy |
 | --- | --- | --- |
@@ -277,8 +281,13 @@ syscall instruction (`svc #0`, `syscall`, `int $0x80`).
 - `PTRACE_O_TRACEFORK`/`TRACEVFORK`/`TRACECLONE`: new task IDs are recorded,
   the child's initial `SIGSTOP` is consumed (not forwarded), and the parent's
   cwd cache is copied.
-- `PTRACE_O_TRACEEXEC`: pending syscall state is dropped for the exec'ing
-  thread; the cached guest cwd is kept (execve preserves cwd).
+- `PTRACE_O_TRACEEXEC`: used in the ptrace/nested modes to reset state for
+  the exec'ing thread.  It is intentionally omitted in the 64-bit
+  `PTRACE_SEIZE` seccomp mode, where the one-stop seccomp event already clears
+  pending state; successful execs then need no ptrace stop.  The cached guest
+  cwd is kept (execve preserves cwd).
+- `PTRACE_EVENT_STOP`: consumed as the initial stop of an auto-attached child
+  under `PTRACE_SEIZE`, and never forwarded to the guest.
 - Up to 1024 concurrently traced tasks (`XYZ_MAX_TIDS`).
 - Engine exit uses `PTRACE_O_EXITKILL`, so tracees cannot survive a dead
   supervisor.
