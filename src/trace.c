@@ -795,6 +795,96 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 	return 1;
 }
 
+/*
+ * Fast stat-family handling in seccomp mode (64-bit ABIs only): resolve the
+ * path, stat it in the tracer, patch uid/gid to 0, write the kernel struct
+ * stat into the tracee's buffer and skip the syscall.  This turns the common
+ * two-stop stat/newfstatat path into one stop.
+ */
+static int try_synth_stat(pid_t tid, struct tid_state *st,
+			   const struct xyz_regs *regs,
+			   const struct xyz_sc_info *info, int id)
+{
+#if defined(__x86_64__) || defined(__aarch64__)
+	(void)id;
+	if (g_mode != MODE_SECCOMP)
+		return 0;
+	if (info->post != XYZ_POST_STAT || info->npaths < 1)
+		return 0;
+	unsigned long pptr = xyz_regs_arg(regs, info->path_arg[0]);
+	if (!pptr)
+		return 0;
+	char guest_path[XYZ_PATH_MAX];
+	size_t plen = 0;
+	if (xyz_read_cstr(tid, pptr, guest_path, sizeof(guest_path),
+			   &plen) < 0 || plen == 0)
+		return 0;
+
+	char cwd[XYZ_PATH_MAX];
+	if (info->dirfd_arg[0] >= 0) {
+		int dirfd = (int)xyz_regs_arg(regs, info->dirfd_arg[0]);
+		if (dirfd == AT_FDCWD) {
+			if (get_guest_cwd(tid, st, cwd, sizeof(cwd)) < 0)
+				return 0;
+		} else {
+			if (get_dirfd_guest(tid, dirfd, cwd, sizeof(cwd)) < 0)
+				return 0;
+		}
+	} else {
+		if (get_guest_cwd(tid, st, cwd, sizeof(cwd)) < 0)
+			return 0;
+	}
+
+	int follow = 1;
+	switch (info->follow[0]) {
+	case XYZ_FOLLOW_NO:
+		follow = 0;
+		break;
+	case XYZ_FOLLOW_YES:
+		follow = 1;
+		break;
+	case XYZ_FOLLOW_FLAGS: {
+		unsigned long flags = xyz_regs_arg(regs, info->flags_arg[0]);
+		follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+		break;
+	}
+	default:
+		return 0;
+	}
+
+	struct xyz_resolved res;
+	if (xyz_resolve(cwd, guest_path, follow, &res) < 0)
+		return 0;
+	/* Passthrough system paths may be magic /proc links; leave them to the
+	 * kernel and the regular post-processing stop. */
+	if (res.passthrough)
+		return 0;
+
+	struct stat sb;
+	if (lstat(res.host, &sb) != 0)
+		return 0;
+	sb.st_uid = 0;
+	sb.st_gid = 0;
+
+	unsigned long buf = xyz_regs_arg(regs, info->buf_arg);
+	if (!buf)
+		return 0;
+	if (xyz_mem_write(tid, buf, &sb, sizeof(sb)) < 0)
+		return 0;
+
+	st->synth_ret = 1;
+	st->synth_value = 0;
+	return 1;
+#else
+	(void)tid;
+	(void)st;
+	(void)regs;
+	(void)info;
+	(void)id;
+	return 0;
+#endif
+}
+
 static int prepare_syscall(pid_t tid, struct tid_state *st,
 			    const struct xyz_regs *regs)
 {
@@ -820,7 +910,8 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 	if (st->invalidates)
 		xyz_cache_clear();
 
-	if (try_synth_readlink(tid, st, regs, info, id)) {
+	if (try_synth_readlink(tid, st, regs, info, id) ||
+	    try_synth_stat(tid, st, regs, info, id)) {
 		st->modified = 1;
 		st->need_exit = 0;
 		return 1;
