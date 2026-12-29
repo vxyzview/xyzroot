@@ -120,7 +120,7 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52613135542](https://github.com/vxyzview/xyzroot/actions/runs/52613135542) (commit `c0144c6`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52625483032](https://github.com/vxyzview/xyzroot/actions/runs/52625483032) (commit `92a8f36`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
 - Host x86_64 and aarch64: unit tests; **49/49** systrap; **48/48** `PTRACE_SEIZE` fallback; **48/48** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
@@ -136,40 +136,40 @@ Only compilation was checked on the local aarch64 workspace; runtime verificatio
 
 ## Performance
 
-Raw 20-run medians from the latest full green run ([52613135542](https://github.com/vxyzview/xyzroot/actions/runs/52613135542)), using `tests/bench.sh <xyzroot-binary> 20`:
+Raw 20-run medians from the latest full green run ([52625483032](https://github.com/vxyzview/xyzroot/actions/runs/52625483032)), using `tests/bench.sh <xyzroot-binary> 20`:
 
 **Host x86_64**
 
 | Workload | native | chroot | proot | tawcroot | xyzroot |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| startup | 3 | 11 | 7.5 | 4 | 4 |
-| syscalls | 12 | 18 | 15 | 11 | 11 |
-| paths | 118.5 | 118 | 709.5 | 206 | 161 |
-| redirects | 9 | 15 | 261 | 15 | 10 |
-| find | 10 | 15 | 61 | 13 | 15 |
-| probe | 4 | 11 | 79.5 | 8 | 6 |
+| startup | 2 | 7 | 5 | 3 | 3 |
+| syscalls | 8 | 12 | 10 | 7 | 7 |
+| paths | 80 | 79.5 | 242.5 | 146 | 118 |
+| redirects | 6 | 10 | 68 | 10 | 7 |
+| find | 6 | 10 | 22 | 8 | 10 |
+| probe | 3 | 8 | 25 | 6 | 5 |
 
 **Host aarch64**
 
 | Workload | native | chroot | proot | xyzroot |
 | --- | ---: | ---: | ---: | ---: |
-| startup | 3 | 9 | 6 | 3 |
-| syscalls | 11 | 16 | 13 | 10 |
-| paths | 201 | 197.5 | 576 | 247.5 |
-| redirects | 9 | 14 | 185 | 11 |
-| find | 13 | 18 | 48 | 18 |
-| probe | 4 | 11 | 58 | 6 |
+| startup | 3 | 11 | 7 | 4 |
+| syscalls | 12 | 18 | 14 | 11 |
+| paths | 158.5 | 156.5 | 543 | 213.5 |
+| redirects | 9 | 15 | 191 | 12 |
+| find | 12 | 17.5 | 48 | 19 |
+| probe | 4 | 12 | 59 | 9 |
 
 **Host arm32 (AArch32 compatibility on the arm64 runner; `bench.sh` prints `arch=aarch64` because `uname -m` is the host)**
 
 | Workload | native | chroot | xyzroot |
 | --- | ---: | ---: | ---: |
-| startup | 4 | 14 | 5 |
-| syscalls | 17 | 24 | 15 |
-| paths | 225 | 224 | 267 |
-| redirects | 11 | 17 | 13 |
-| find | 16 | 21.5 | 10 |
-| probe | 5 | 13 | 8 |
+| startup | 3 | 12 | 4 |
+| syscalls | 16 | 22 | 15 |
+| paths | 168.5 | 167.5 | 210 |
+| redirects | 11 | 17 | 14 |
+| find | 13 | 19 | 20 |
+| probe | 5 | 13 | 9 |
 
 xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads where all comparable sandboxes exist, and it beats `chroot` on `redirects` and `probe` on x86_64/aarch64 in this run.
 It does **not** beat native or chroot on pure path-heavy work: every intercepted path syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return.
