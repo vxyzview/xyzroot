@@ -195,6 +195,6 @@ void xyz_log_errno(const char *what, int err);
 /* Trace state (trace.c)                                              */
 /* ------------------------------------------------------------------ */
 
-int xyz_trace_main(pid_t child);
+int xyz_trace_main(pid_t child, int status_fd, int go_fd);
 
 #endif

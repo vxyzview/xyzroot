@@ -21,6 +21,7 @@
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 
@@ -37,6 +38,13 @@
 #ifndef PTRACE_EVENT_SECCOMP
 #define PTRACE_EVENT_SECCOMP 7
 #endif
+#ifndef PTRACE_EVENT_STOP
+#define PTRACE_EVENT_STOP 128
+#endif
+
+#define XYZ_PTRACE_OPTS (PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | \
+	PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACESECCOMP | \
+	PTRACE_O_EXITKILL)
 
 enum trace_mode {
 	MODE_PTRACE = 0,
@@ -123,6 +131,7 @@ static int g_restore_regs = 0;
  * syscall-entry stop.  In that case a PTRACE_SYSCALL from a seccomp event
  * delivers a ptrace entry stop before the real syscall-exit stop. */
 static int g_seccomp_first = 0;
+static int g_kernel_seccomp_first = 0;
 static int g_started;
 static int g_nested_notrap[XYZ_SC_COUNT];
 
@@ -1332,6 +1341,8 @@ static void resume_plain(pid_t tid, struct tid_state *st, int sig)
 static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 {
 	struct xyz_regs regs;
+	st->fresh = 0;
+	st->initial_stop = 0;
 	int gr = xyz_getregs(tid, &regs);
 	if (gr < 0) {
 		xyz_log("getregs(%d): %s", (int)tid, strerror(-gr));
@@ -1346,12 +1357,13 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 		 * translated values, so do not resolve them as a guest path
 		 * a second time. */
 		g_mode = MODE_SECCOMP;
+		g_seccomp_first = 0;
 		handled = 1;
 		XYZ_DBG("seccomp event after ptrace entry tid=%d id=%d",
 			 (int)tid, (int)st->sc_id);
 	} else {
 		if (g_mode == MODE_PTRACE)
-			g_seccomp_first = 1;
+			g_seccomp_first = g_kernel_seccomp_first;
 		if (g_mode != MODE_NESTED)
 			g_mode = MODE_SECCOMP;
 		XYZ_DBG("seccomp event tid=%d nr=%ld",
@@ -1539,6 +1551,12 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 		}
 		g_mode = MODE_NESTED;
 		refresh_outer_maps(tid);
+		if (ptrace(PTRACE_SETOPTIONS, tid, 0,
+			   (void *)(unsigned long)(XYZ_PTRACE_OPTS |
+						    PTRACE_O_TRACEEXEC)) < 0 &&
+		    errno != ESRCH)
+			xyz_log("ptrace(SETOPTIONS, %d): %s", (int)tid,
+				 strerror(errno));
 		if (!st->sc_valid) {
 			/* Seccomp runs before the ptrace entry stop on some
 			 * kernels (Linux 4.4), so prepare this first syscall
@@ -1564,35 +1582,71 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 /* Main loop                                                            */
 /* ------------------------------------------------------------------ */
 
-int xyz_trace_main(pid_t child)
+static int kernel_seccomp_first(void)
+{
+	struct utsname u;
+	if (uname(&u) != 0)
+		return 0;
+	int major = 0, minor = 0;
+	if (sscanf(u.release, "%d.%d", &major, &minor) != 2)
+		return 0;
+	/* Since Linux 4.8 ptrace syscall-entry stops run before seccomp. */
+	return major < 4 || (major == 4 && minor < 8);
+}
+
+int xyz_trace_main(pid_t child, int status_fd, int go_fd)
 {
 #if !defined(__x86_64__) && !defined(__aarch64__)
 	g_restore_regs = 1;
 #endif
 	if (getenv("XYZROOT_SAFE_REGS"))
 		g_restore_regs = 1;
+	g_kernel_seccomp_first = kernel_seccomp_first();
+	g_seccomp_first = g_kernel_seccomp_first;
 	refresh_outer_maps(getpid());
 
-	int st;
-	if (waitpid(child, &st, 0) < 0) {
-		xyz_log("waitpid: %s", strerror(errno));
-		return 1;
-	}
-	if (!WIFSTOPPED(st)) {
-		if (WIFEXITED(st))
-			return WEXITSTATUS(st);
-		if (WIFSIGNALED(st))
-			return 128 + WTERMSIG(st);
-		return 1;
-	}
+	unsigned char filter_status = 0;
+	ssize_t nread = read(status_fd, &filter_status, 1);
+	(void)nread;
+	close(status_fd);
 
-	unsigned long options = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK |
-				 PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE |
-				 PTRACE_O_TRACEEXEC | PTRACE_O_TRACESECCOMP |
-				 PTRACE_O_EXITKILL;
-	if (ptrace(PTRACE_SETOPTIONS, child, 0, (void *)options) < 0)
-		xyz_log("ptrace(SETOPTIONS): %s", strerror(errno));
-	resume_syscall(child, 0);
+	int st;
+	if (filter_status == 1) {
+		/* Filter is installed and no outer SIGSYS handler exists.
+		 * Attach without stopping the child; it is blocked reading the
+		 * go pipe (a non-filtered syscall).  Omit PTRACE_O_TRACEEXEC:
+		 * with PTRACE_SEIZE that means a successful exec produces no
+		 * stop at all. */
+		if (ptrace(PTRACE_SEIZE, child, 0,
+			   (void *)(unsigned long)XYZ_PTRACE_OPTS) < 0) {
+			xyz_log("ptrace(SEIZE): %s", strerror(errno));
+			kill(child, SIGKILL);
+			close(go_fd);
+			return 1;
+		}
+		char go = 1;
+		if (write(go_fd, &go, 1) != 1)
+			xyz_log("write(go): %s", strerror(errno));
+		close(go_fd);
+	} else {
+		close(go_fd);
+		if (waitpid(child, &st, 0) < 0) {
+			xyz_log("waitpid: %s", strerror(errno));
+			return 1;
+		}
+		if (!WIFSTOPPED(st)) {
+			if (WIFEXITED(st))
+				return WEXITSTATUS(st);
+			if (WIFSIGNALED(st))
+				return 128 + WTERMSIG(st);
+			return 1;
+		}
+		unsigned long options = XYZ_PTRACE_OPTS | PTRACE_O_TRACEEXEC;
+		if (ptrace(PTRACE_SETOPTIONS, child, 0,
+			   (void *)options) < 0)
+			xyz_log("ptrace(SETOPTIONS): %s", strerror(errno));
+		resume_syscall(child, 0);
+	}
 
 	int main_status = 0;
 	int main_exited = 0;
@@ -1652,6 +1706,14 @@ int xyz_trace_main(pid_t child)
 			continue;
 		}
 		if (event == PTRACE_EVENT_VFORK_DONE) {
+			resume_plain(tid, ts, 0);
+			continue;
+		}
+		if (event == PTRACE_EVENT_STOP) {
+			/* Initial stop of an auto-attached child under
+			 * PTRACE_SEIZE. */
+			ts->fresh = 0;
+			ts->initial_stop = 0;
 			resume_plain(tid, ts, 0);
 			continue;
 		}

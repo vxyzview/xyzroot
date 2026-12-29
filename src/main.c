@@ -156,7 +156,8 @@ static void child_fail(const char *cmd, int err)
 	xyz_raw1(SYS_exit_group, code);
 }
 
-static void run_child(int new_session, const char *cmd, char **guest_argv)
+static void run_child(int new_session, const char *cmd, char **guest_argv,
+		       int status_fd, int go_fd, int use_seize)
 {
 	XYZ_DBG("child pid=%d start cwd setup", (int)getpid());
 	/* If the engine was started outside the guest tree, start the guest at
@@ -183,9 +184,35 @@ static void run_child(int new_session, const char *cmd, char **guest_argv)
 	 * ptrace fallback (useful for debugging and for benchmarking both
 	 * modes side by side). */
 	XYZ_DBG("child installing filter");
-	if (!getenv("XYZROOT_NO_SECCOMP"))
-		(void)xyz_filter_install();
+	int filter_ok = 0;
+	if (!getenv("XYZROOT_NO_SECCOMP") && xyz_filter_install() == 0)
+		filter_ok = 1;
+	XYZ_DBG("child filter attempted: %d", filter_ok);
 
+	char status = (filter_ok && use_seize) ? 1 : 0;
+	long wr = xyz_raw3(SYS_write, status_fd, (long)&status, 1);
+	(void)wr;
+
+	if (status == 1) {
+		/* The parent will attach with PTRACE_SEIZE and then write a
+		 * byte here.  No syscall in between is filtered. */
+		char go = 0;
+		long rr = xyz_raw3(SYS_read, go_fd, (long)&go, 1);
+		(void)rr;
+		xyz_raw1(SYS_close, status_fd);
+		xyz_raw1(SYS_close, go_fd);
+		XYZ_DBG("child resumed, about to exec %s", cmd);
+		long rv = xyz_raw3(SYS_execve, (long)cmd, (long)guest_argv,
+				    (long)environ);
+		XYZ_DBG("child exec returned %ld", rv);
+		int err = (int)(-rv);
+		if (err <= 0)
+			err = EIO;
+		child_fail(cmd, err);
+	}
+
+	xyz_raw1(SYS_close, status_fd);
+	xyz_raw1(SYS_close, go_fd);
 	XYZ_DBG("child before TRACEME");
 	if (ptrace(PTRACE_TRACEME, 0, 0, 0) < 0) {
 		xyz_log("ptrace(TRACEME): %s", strerror(errno));
@@ -268,13 +295,37 @@ int main(int argc, char **argv)
 	}
 	setup_dev_shm();
 
+	/* If someone already installed a SIGSYS handler (e.g. an outer
+	 * seccomp RET_TRAP sandbox), use TRACEME/SIGSTOP so the nested
+	 * compatibility path keeps working.  Otherwise attach with
+	 * PTRACE_SEIZE, which lets the seccomp fast path skip the ptrace
+	 * syscall-entry and exec-event stops. */
+	struct sigaction old_sa;
+	int outer_sigsys = 0;
+	if (sigaction(SIGSYS, NULL, &old_sa) == 0 &&
+	    old_sa.sa_handler != SIG_DFL &&
+	    old_sa.sa_handler != SIG_IGN)
+		outer_sigsys = 1;
+
+	int status_pipe[2];
+	int go_pipe[2];
+	if (pipe(status_pipe) < 0 || pipe(go_pipe) < 0) {
+		xyz_log("pipe: %s", strerror(errno));
+		return 1;
+	}
+
 	pid_t pid = fork();
 	if (pid < 0) {
 		xyz_log("fork: %s", strerror(errno));
 		return 1;
 	}
-	if (pid == 0)
-		run_child(new_session, argv[cmd_start], argv + cmd_start);
-
-	return xyz_trace_main(pid);
+	if (pid == 0) {
+		close(status_pipe[0]);
+		close(go_pipe[1]);
+		run_child(new_session, argv[cmd_start], argv + cmd_start,
+			  status_pipe[1], go_pipe[0], !outer_sigsys);
+	}
+	close(status_pipe[1]);
+	close(go_pipe[0]);
+	return xyz_trace_main(pid, status_pipe[0], go_pipe[1]);
 }
