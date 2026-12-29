@@ -154,6 +154,8 @@ static struct sigaction g_saved_sigsys;
 static int g_have_saved_sigsys;
 static unsigned long g_st_argv[1024];
 static unsigned long g_st_envp[1024];
+static sigset_t g_guest_sigmask;
+static int g_have_guest_sigmask;
 #endif
 
 /* Executable ranges belonging to an outer seccomp sandbox (only used in
@@ -1718,6 +1720,7 @@ static long systrap_handle_exec(pid_t tid, struct tid_state *st,
 	if (!info || st->npaths < 1 || !st->block)
 		return -ENOENT;
 	const char *host_path = (const char *)(st->block + st->path_off[0]);
+	XYZ_DBG("systrap exec host=%s", host_path);
 	struct stat sb;
 	if (stat(host_path, &sb) != 0)
 		return -errno;
@@ -1756,6 +1759,16 @@ static long systrap_handle_exec(pid_t tid, struct tid_state *st,
 				(char *const *)g_st_envp);
 }
 
+void xyz_systrap_restore_mask(void)
+{
+#if defined(__x86_64__) || defined(__aarch64__)
+	if (g_have_guest_sigmask) {
+		sigprocmask(SIG_SETMASK, &g_guest_sigmask, NULL);
+		g_have_guest_sigmask = 0;
+	}
+#endif
+}
+
 static void systrap_handle(void *ucp)
 {
 	struct xyz_regs regs;
@@ -1763,12 +1776,18 @@ static void systrap_handle(void *ucp)
 	pid_t tid = getpid();
 	struct tid_state *st = &g_tids[0];
 	g_mode = MODE_SYSTRAP;
+#if defined(__x86_64__) || defined(__aarch64__)
+	ucontext_t *uc = (ucontext_t *)ucp;
+	g_guest_sigmask = uc->uc_sigmask;
+	g_have_guest_sigmask = 1;
+#endif
 
 	/* Turn CLONE_VFORK clones into fork-like clones.  The child resumes
 	 * the guest through the ordinary signal return path (with return
 	 * value 0), so the vfork parent is never left sleeping on an exec
 	 * that we perform in-process. */
 	int nr = (int)xyz_regs_nr(&regs);
+	XYZ_DBG("systrap pid=%d nr=%d", (int)tid, nr);
 	if (nr == SYS_clone) {
 		unsigned long flags = xyz_regs_arg(&regs, 0);
 		if (flags & CLONE_VFORK) {
