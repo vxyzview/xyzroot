@@ -29,10 +29,10 @@ $(HOST_OUT): $(SRC) $(HDR)
 
 build/host/test_filter: tests/unit/test_filter.c src/filter.c src/syscalls.c $(HDR)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Isrc -o $@ tests/unit/test_filter.c src/filter.c src/syscalls.c
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/unit/test_filter.c src/filter.c src/syscalls.c $(LDFLAGS)
 build/host/test_path: tests/unit/test_path.c src/path.c $(HDR)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Isrc -o $@ tests/unit/test_path.c src/path.c
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/unit/test_path.c src/path.c $(LDFLAGS)
 
 test: $(HOST_OUT) $(UNIT_OUT)
 	build/host/test_filter

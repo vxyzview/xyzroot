@@ -499,26 +499,89 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	while (cur_argv && cur_argv[argc] && argc < XYZ_MAX_ARGS - 1)
 		argc++;
 
+	if (g_auxc == 0)
+		return -ENOENT;
+
+	/*
+	 * Validate the main ELF and resolve its PT_INTERP before unmapping the
+	 * old image.  Missing/non-executable exec targets must fail with an
+	 * error while leaving the caller intact.
+	 */
+	char interp_host[XYZ_PATH_MAX];
+	int has_interp_path = 0;
 	{
 		int vfd = open(cur_host, O_RDONLY | O_CLOEXEC);
 		if (vfd < 0)
 			return -errno;
 		Elf64_Ehdr veh;
 		int vrc = pread_all(vfd, &veh, sizeof(veh), 0);
-		close(vfd);
-		if (vrc < 0)
+		if (vrc < 0) {
+			close(vfd);
 			return -ENOEXEC;
+		}
 		if (memcmp(veh.e_ident, ELFMAG, SELFMAG) != 0 ||
 		    veh.e_ident[EI_CLASS] != ELFCLASS64 ||
-		    (veh.e_type != ET_EXEC && veh.e_type != ET_DYN))
+		    (veh.e_type != ET_EXEC && veh.e_type != ET_DYN) ||
+		    veh.e_phnum == 0 || veh.e_phnum > XYZ_MAX_PHDRS) {
+			close(vfd);
 			return -ENOEXEC;
+		}
 #if defined(__x86_64__)
-		if (veh.e_machine != EM_X86_64)
+		if (veh.e_machine != EM_X86_64) {
+			close(vfd);
 			return -ENOEXEC;
+		}
 #else
-		if (veh.e_machine != EM_AARCH64)
+		if (veh.e_machine != EM_AARCH64) {
+			close(vfd);
 			return -ENOEXEC;
+		}
 #endif
+		Elf64_Phdr ph;
+		unsigned long low = ~0UL, high = 0;
+		for (int i = 0; i < veh.e_phnum; i++) {
+			if (pread_all(vfd, &ph, sizeof(ph),
+				       (off_t)veh.e_phoff +
+				       (off_t)i * sizeof(ph)) < 0) {
+				close(vfd);
+				return -ENOEXEC;
+			}
+			if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
+				unsigned long st = ph.p_vaddr;
+				unsigned long en = ph.p_vaddr + ph.p_memsz;
+				if (st < low)
+					low = st;
+				if (en > high)
+					high = en;
+			}
+			if (ph.p_type != PT_INTERP || ph.p_filesz == 0 ||
+			    has_interp_path)
+				continue;
+			size_t n = ph.p_filesz;
+			if (n >= sizeof(interp_host))
+				n = sizeof(interp_host) - 1;
+			if (pread_all(vfd, interp_host, n,
+				       (off_t)ph.p_offset) < 0) {
+				close(vfd);
+				return -ENOEXEC;
+			}
+			interp_host[n] = '\0';
+			has_interp_path = 1;
+		}
+		close(vfd);
+		if (veh.e_type == ET_EXEC &&
+		    (g_engine_map_count == 0 || overlaps_engine(low, high)))
+			return -EEXIST;
+		if (has_interp_path) {
+			char resolved[XYZ_PATH_MAX];
+			int rr = resolve_in_guest(interp_host, resolved,
+						   sizeof(resolved));
+			if (rr < 0)
+				return rr;
+			if (access(resolved, X_OK) != 0)
+				return -errno;
+			strcpy(interp_host, resolved);
+		}
 	}
 
 	unsigned long stack_size = XYZ_GUEST_STACK;
@@ -534,92 +597,49 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	for (int i = 0; i < argc; i++) {
 		int rc = copy_string_to_stack(cur_argv[i], &top, stack_base,
 					       &argv_copy[i]);
-		if (rc < 0)
+		if (rc < 0) {
+			munmap(stack, stack_size);
 			return rc;
+		}
 	}
 	argv_copy[argc] = NULL;
 	for (int i = 0; i < envc; i++) {
 		int rc = copy_string_to_stack(envp[i], &top, stack_base,
 					       &envp_copy[i]);
-		if (rc < 0)
+		if (rc < 0) {
+			munmap(stack, stack_size);
 			return rc;
+		}
 	}
 	envp_copy[envc] = NULL;
 
 	char *execfn = NULL;
 	int rc = copy_raw_string_to_stack(cur_guest, &top, stack_base,
 					   &execfn);
-	if (rc < 0)
+	if (rc < 0) {
+		munmap(stack, stack_size);
 		return rc;
+	}
 
-	/* Copy AT_PLATFORM/AT_BASE_PLATFORM strings while engine memory is
-	 * still addressable (it always is, but the guest stack is a stable
-	 * location for them). */
 	unmap_guest_ranges((unsigned long)&stack);
 
 	struct elf_loaded main_elf;
 	rc = map_elf(cur_host, &main_elf);
-	if (rc < 0)
+	if (rc < 0) {
+		munmap(stack, stack_size);
 		return rc;
+	}
 
 	struct elf_loaded interp_elf;
 	int has_interp = 0;
 	memset(&interp_elf, 0, sizeof(interp_elf));
-	/* PT_INTERP is read from the main ELF's program headers. */
-	{
-		int fd = open(cur_host, O_RDONLY | O_CLOEXEC);
-		if (fd < 0)
-			return -errno;
-		Elf64_Ehdr eh;
-		if (pread_all(fd, &eh, sizeof(eh), 0) < 0) {
-			close(fd);
-			return -ENOEXEC;
+	if (has_interp_path) {
+		int rc2 = map_elf(interp_host, &interp_elf);
+		if (rc2 < 0) {
+			munmap(stack, stack_size);
+			return rc2;
 		}
-		Elf64_Phdr ph;
-		const char *interp_name = NULL;
-		char interp_buf[XYZ_PATH_MAX];
-		for (int i = 0; i < eh.e_phnum; i++) {
-			if (pread_all(fd, &ph, sizeof(ph),
-				       (off_t)eh.e_phoff +
-				       (off_t)i * sizeof(ph)) < 0) {
-				close(fd);
-				return -ENOEXEC;
-			}
-			if (ph.p_type == PT_INTERP && ph.p_filesz > 0) {
-				size_t n = ph.p_filesz;
-				if (n >= sizeof(interp_buf))
-					n = sizeof(interp_buf) - 1;
-				if (pread_all(fd, interp_buf, n,
-					       (off_t)ph.p_offset) < 0) {
-					close(fd);
-					return -ENOEXEC;
-				}
-				interp_buf[n] = '\0';
-				interp_name = interp_buf;
-				break;
-			}
-		}
-		if (interp_name) {
-			char interp_host[XYZ_PATH_MAX];
-			int rr = resolve_in_guest(interp_name, interp_host,
-						   sizeof(interp_host));
-			if (rr < 0) {
-				close(fd);
-				return rr;
-			}
-			if (access(interp_host, X_OK) != 0) {
-				int err = -errno;
-				close(fd);
-				return err;
-			}
-			int rc2 = map_elf(interp_host, &interp_elf);
-			if (rc2 < 0) {
-				close(fd);
-				return rc2;
-			}
-			has_interp = 1;
-		}
-		close(fd);
+		has_interp = 1;
 	}
 
 	/* Track the new stack too. */

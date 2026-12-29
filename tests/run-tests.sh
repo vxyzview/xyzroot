@@ -40,11 +40,11 @@ ok() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
 
 # ---- build fixture programs ------------------------------------------
-$CC -O2 -Wall -Wextra -Werror -o "$FIX/dyntest" "$HERE/fixtures/dyntest.c" || exit 2
-$CC -O2 -Wall -Wextra -Werror -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
-$CC -O2 -Wall -Wextra -Werror -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -fuse-ld=lld -o "$FIX/dyntest" "$HERE/fixtures/dyntest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -fuse-ld=lld -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -fuse-ld=lld -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
 HAVE_STATIC_PIE=0
-if $CC -static-pie -O2 -Wall -Wextra -Werror -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
+if $CC -static-pie -O2 -Wall -Wextra -Werror -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
 	HAVE_STATIC_PIE=1
 fi
 

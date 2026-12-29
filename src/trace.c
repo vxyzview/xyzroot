@@ -1851,8 +1851,9 @@ static int systrap_handle(void *ucp)
 		return 0;
 	}
 	if (st->synth_ret) {
+		long val = st->synth_value;
 		clear_pending(st);
-		xyz_uc_set_ret(ucp, st->synth_value);
+		xyz_uc_set_ret(ucp, val);
 		return 0;
 	}
 	if (info && (st->sc_id == XYZ_SC_readlink ||
@@ -1926,7 +1927,9 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
 	if (do_jump) {
 		xyz_systrap_restore_mask();
-		xyz_tls_set(guest_tls);
+		/* A fresh exec starts with no thread pointer; the new loader
+		 * or libc initializes its own TLS. */
+		xyz_tls_set(0);
 		xyz_jump_to_guest(jump_entry, jump_sp);
 	}
 	xyz_tls_set(guest_tls);
@@ -2001,6 +2004,7 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 
 	xyz_systrap_active = 1;
 	g_started = 1;
+	xyz_tls_set(0);
 	xyz_jump_to_guest(entry, sp);
 }
 
