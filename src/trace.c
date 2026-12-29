@@ -1717,6 +1717,15 @@ static void debug_crash_handler(int sig, siginfo_t *si, void *ucp)
 	dbg_hex_line("CRASH x6=", x6, x1,
 		      (unsigned long)xyz_raw_syscall(SYS_getpid, 0, 0,
 						      0, 0, 0, 0));
+	unsigned long x8 = 0;
+#if defined(__aarch64__)
+	x8 = (unsigned long)uc->uc_mcontext.regs[8];
+#endif
+	if (x8 > 4096) {
+		unsigned long *lm = (unsigned long *)x8;
+		dbg_hex_line("CRASH lm=", x8, lm[0], lm[1]);
+		dbg_hex_line("CRASH lld=", lm[2], x1, 0);
+	}
 	/* Print the process maps (debug only). */
 	long fd = xyz_raw_syscall(SYS_openat, AT_FDCWD,
 				   (long)"/proc/self/maps",
