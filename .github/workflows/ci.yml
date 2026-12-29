@@ -250,10 +250,10 @@ jobs:
           base=https://ports.ubuntu.com/ubuntu-ports
           curl -fsSL "$base/dists/resolute/main/binary-armhf/Packages.gz" -o /tmp/armhf-packages.gz
           pkg=$(gzip -dc /tmp/armhf-packages.gz | awk '
-            /^Package: busybox-static$/ { found=1; next }
-            found && /^$/ { exit }
-            found && /^Filename:/ { f=$2 }
-            found && /^SHA256:/ { h=$2 }
+            /^Package: busybox-static$/ { in_pkg=1; next }
+            /^Package:/ { in_pkg=0 }
+            in_pkg && /^Filename:/ { f=$2 }
+            in_pkg && /^SHA256:/ { h=$2 }
             END { if (f && h) print f " " h }
           ')
           [ -n "$pkg" ] || { echo "busybox-static armhf package not found" >&2; exit 1; }
