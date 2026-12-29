@@ -1,0 +1,1356 @@
+/*
+ * ptrace supervisor and syscall interception.
+ *
+ * Three execution modes:
+ *   1. MODE_SECCOMP: the child has our seccomp-BPF filter installed, so the
+ *      kernel only stops it (PTRACE_EVENT_SECCOMP) on syscalls in our table.
+ *      Non-path syscalls run with zero ptrace overhead.
+ *   2. MODE_PTRACE: seccomp could not be installed; every syscall is traced
+ *      with PTRACE_SYSCALL.  Still correct, just slower.
+ *   3. MODE_NESTED: the engine itself is running inside another seccomp
+ *      RET_TRAP sandbox that intercepts our tracee's syscalls.  The engine
+ *      forwards SIGSYS and re-applies its translated arguments at the
+ *      signal-delivery stop so the outer handler emulates the syscall.
+ */
+#include "xyzroot.h"
+#include "arch.h"
+
+#include <elf.h>
+#include <limits.h>
+#include <signal.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <time.h>
+
+#ifndef SYS_SECCOMP
+#define SYS_SECCOMP 1
+#endif
+
+#ifndef PTRACE_O_EXITKILL
+#define PTRACE_O_EXITKILL 0x00100000
+#endif
+#ifndef PTRACE_O_TRACESECCOMP
+#define PTRACE_O_TRACESECCOMP (1 << 7)
+#endif
+#ifndef PTRACE_EVENT_SECCOMP
+#define PTRACE_EVENT_SECCOMP 7
+#endif
+
+enum trace_mode {
+	MODE_PTRACE = 0,
+	MODE_SECCOMP = 1,
+	MODE_NESTED = 2,
+};
+
+enum nested_phase {
+	PH_IDLE = 0,
+	PH_ENTRY,
+	PH_WAIT_SIGSYS,
+	PH_INSIG,
+	PH_FINAL,
+};
+
+/* One argv slot in an exec block: either an offset inside the block that
+ * must become base+off, or an absolute pointer into the tracee. */
+struct argv_slot {
+	int is_block;
+	size_t off;
+	unsigned long abs;
+};
+
+struct tid_state {
+	pid_t tid;
+	int active;
+	int initial_stop;
+	int fresh;
+
+	/* pending syscall (all modes) */
+	int sc_valid;
+	enum xyz_sc_id sc_id;
+	struct xyz_regs orig_regs;
+	struct xyz_regs pre_exit_regs;
+	int modified;
+	int need_exit;
+	int force_error;	/* negative errno to return instead of running */
+	int force_path_arg;	/* path arg to redirect when force_error */
+	int post;
+	unsigned long post_addr;
+	unsigned long post_addr2;
+	unsigned long post_addr3;
+	size_t post_size;
+
+	unsigned char *block;
+	size_t block_len;
+	size_t path_off[2];
+	int path_arg[2];
+	int npaths;
+	int has_argv;
+	size_t argv_off;
+	int argv_arg;
+	struct argv_slot *argv_slots;
+	int n_argv_slots;
+
+	int invalidates;
+	int invalidates_cwd;
+
+	/* state machines */
+	int in_syscall;	/* PTRACE / SECCOMP exit expected */
+	int phase;		/* nested mode */
+	int in_sigsys;
+
+	/* cwd cache */
+	int cwd_valid;
+	char cwd_guest[XYZ_PATH_MAX];
+};
+
+static struct tid_state g_tids[XYZ_MAX_TIDS];
+static int g_mode = MODE_PTRACE;
+static int g_started;
+static int g_nested_notrap[XYZ_SC_COUNT];
+
+/* Executable ranges belonging to an outer seccomp sandbox (only used in
+ * MODE_NESTED, where its handler runs in our tracee). */
+struct map_range {
+	unsigned long start;
+	unsigned long end;
+};
+static struct map_range g_outer_maps[64];
+static int g_outer_map_count;
+
+static int copy_str(char *dst, size_t cap, const char *src)
+{
+	size_t n = strlen(src);
+	if (n + 1 > cap)
+		return -ENAMETOOLONG;
+	memcpy(dst, src, n + 1);
+	return 0;
+}
+
+static struct tid_state *state_find(pid_t tid)
+{
+	for (int i = 0; i < XYZ_MAX_TIDS; i++) {
+		if (g_tids[i].active && g_tids[i].tid == tid)
+			return &g_tids[i];
+	}
+	return NULL;
+}
+
+static struct tid_state *state_get(pid_t tid)
+{
+	struct tid_state *t = state_find(tid);
+	if (t)
+		return t;
+	for (int i = 0; i < XYZ_MAX_TIDS; i++) {
+		if (!g_tids[i].active) {
+			memset(&g_tids[i], 0, sizeof(g_tids[i]));
+			g_tids[i].active = 1;
+			g_tids[i].tid = tid;
+			g_tids[i].phase = PH_IDLE;
+			g_tids[i].fresh = 1;
+			return &g_tids[i];
+		}
+	}
+	return NULL;
+}
+
+static void clear_pending(struct tid_state *st)
+{
+	free(st->block);
+	st->block = NULL;
+	st->block_len = 0;
+	free(st->argv_slots);
+	st->argv_slots = NULL;
+	st->n_argv_slots = 0;
+	st->sc_valid = 0;
+	st->npaths = 0;
+	st->has_argv = 0;
+	st->modified = 0;
+	st->need_exit = 0;
+	st->force_error = 0;
+	st->force_path_arg = -1;
+	st->post = XYZ_POST_NONE;
+	st->post_addr = st->post_addr2 = st->post_addr3 = 0;
+	st->post_size = 0;
+	st->invalidates = 0;
+	st->invalidates_cwd = 0;
+}
+
+static void state_free(struct tid_state *t)
+{
+	if (!t)
+		return;
+	free(t->block);
+	t->block = NULL;
+	free(t->argv_slots);
+	t->argv_slots = NULL;
+	t->active = 0;
+}
+
+static void cwd_clear_all(void)
+{
+	for (int i = 0; i < XYZ_MAX_TIDS; i++)
+		g_tids[i].cwd_valid = 0;
+}
+
+static int is_seccomp_siginfo(pid_t tid)
+{
+	siginfo_t si;
+	if (ptrace(PTRACE_GETSIGINFO, tid, 0, &si) < 0)
+		return 0;
+	return si.si_signo == SIGSYS && si.si_code == SYS_SECCOMP;
+}
+
+/* ------------------------------------------------------------------ */
+/* Outer sandbox mapping detection (nested mode only)                  */
+/* ------------------------------------------------------------------ */
+
+static void refresh_outer_maps(pid_t tid)
+{
+	char path[64];
+	char line[1024];
+	snprintf(path, sizeof(path), "/proc/%d/maps", (int)tid);
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	struct map_range ranges[64];
+	int count = 0;
+	while (fgets(line, sizeof(line), f) && count < 64) {
+		if (!strstr(line, "tawcroot"))
+			continue;
+		char *dash = strchr(line, '-');
+		char *sp = strchr(line, ' ');
+		if (!dash || !sp)
+			continue;
+		char perms[8];
+		if (sscanf(sp + 1, "%7s", perms) != 1)
+			continue;
+		if (!strchr(perms, 'x'))
+			continue;
+		unsigned long start = strtoul(line, NULL, 16);
+		unsigned long end = strtoul(dash + 1, NULL, 16);
+		if (end > start) {
+			ranges[count].start = start;
+			ranges[count].end = end;
+			count++;
+		}
+	}
+	fclose(f);
+	if (count > 0) {
+		memcpy(g_outer_maps, ranges, sizeof(ranges[0]) * (size_t)count);
+		g_outer_map_count = count;
+	}
+}
+
+static int in_outer_engine(unsigned long pc)
+{
+	for (int i = 0; i < g_outer_map_count; i++) {
+		if (pc >= g_outer_maps[i].start && pc < g_outer_maps[i].end)
+			return 1;
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* cwd handling                                                        */
+/* ------------------------------------------------------------------ */
+
+static int get_guest_cwd(pid_t tid, struct tid_state *st, char *out, size_t cap)
+{
+	if (st && st->cwd_valid)
+		return copy_str(out, cap, st->cwd_guest);
+
+	char proc[64];
+	char host[XYZ_PATH_MAX];
+	snprintf(proc, sizeof(proc), "/proc/%d/cwd", (int)tid);
+	ssize_t n = readlink(proc, host, sizeof(host) - 1);
+	if (n <= 0) {
+		copy_str(out, cap, "/");
+		return 0;
+	}
+	host[n] = '\0';
+	char guest[XYZ_PATH_MAX];
+	if (xyz_map_host_to_guest(host, guest, sizeof(guest)) != 0)
+		copy_str(guest, sizeof(guest), "/");
+	XYZ_DBG("cwd tid=%d host=%s guest=%s", (int)tid, host, guest);
+	if (copy_str(out, cap, guest) < 0)
+		return -ENAMETOOLONG;
+	if (st) {
+		copy_str(st->cwd_guest, sizeof(st->cwd_guest), guest);
+		st->cwd_valid = 1;
+	}
+	return 0;
+}
+
+static int get_dirfd_guest(pid_t tid, int dirfd, char *out, size_t cap)
+{
+	char host[XYZ_PATH_MAX];
+	char proc[64];
+	if (dirfd == AT_FDCWD)
+		snprintf(proc, sizeof(proc), "/proc/%d/cwd", (int)tid);
+	else
+		snprintf(proc, sizeof(proc), "/proc/%d/fd/%d", (int)tid, dirfd);
+	ssize_t n = readlink(proc, host, sizeof(host) - 1);
+	if (n <= 0)
+		return dirfd == AT_FDCWD ? -ESRCH : -EBADF;
+	host[n] = '\0';
+	const char *del = " (deleted)";
+	size_t hl = strlen(host);
+	if (hl > strlen(del) && strcmp(host + hl - strlen(del), del) == 0)
+		host[hl - strlen(del)] = '\0';
+	if (xyz_map_host_to_guest(host, out, cap) != 0)
+		return dirfd == AT_FDCWD ? -ENOENT : -EBADF;
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Building and applying translated syscall arguments                  */
+/* ------------------------------------------------------------------ */
+
+static int write_block_and_build_regs(pid_t tid, struct tid_state *st,
+				       struct xyz_regs *out)
+{
+	*out = st->orig_regs;
+
+	if (st->force_error && g_mode == MODE_NESTED) {
+		if (st->force_path_arg >= 0) {
+			static const char denied[] = "/.xyzroot-denied";
+			unsigned long addr;
+			if (xyz_write_scratch(tid,
+					       xyz_regs_sp(&st->orig_regs),
+					       denied, sizeof(denied), 8,
+					       &addr) == 0)
+				xyz_regs_set_arg(out, st->force_path_arg, addr);
+		}
+		return 0;
+	}
+
+	if (st->block && st->block_len > 0) {
+		unsigned long base = 0;
+		if (xyz_write_scratch(tid, xyz_regs_sp(&st->orig_regs),
+				       st->block, st->block_len, 8,
+				       &base) < 0)
+			return -EFAULT;
+		if (st->has_argv && st->n_argv_slots > 0) {
+			unsigned long *slots =
+				(unsigned long *)(st->block + st->argv_off);
+			for (int i = 0; i < st->n_argv_slots; i++) {
+				slots[i] = st->argv_slots[i].is_block
+					? (unsigned long)(base +
+							   st->argv_slots[i].off)
+					: st->argv_slots[i].abs;
+			}
+			if (xyz_mem_write(tid, base, st->block,
+					   st->block_len) < 0)
+				return -EFAULT;
+		}
+		for (int i = 0; i < st->npaths; i++)
+			xyz_regs_set_arg(out, st->path_arg[i],
+					  base + st->path_off[i]);
+		if (st->has_argv)
+			xyz_regs_set_arg(out, st->argv_arg, base + st->argv_off);
+	}
+
+	if (g_mode != MODE_NESTED &&
+	    (st->force_error || (xyz_sc_info(st->sc_id) &&
+				  xyz_sc_info(st->sc_id)->fake_skip)))
+		xyz_regs_set_nr(out, -1);
+	return 0;
+}
+
+static int attach_path_block(struct tid_state *st,
+			      const char *const host_paths[],
+			      const int path_args[], int npaths)
+{
+	size_t total = 0;
+	for (int i = 0; i < npaths; i++)
+		total += strlen(host_paths[i]) + 1;
+	unsigned char *block = calloc(1, total ? total : 1);
+	if (!block)
+		return -ENOMEM;
+	size_t off = 0;
+	for (int i = 0; i < npaths; i++) {
+		st->path_off[i] = off;
+		st->path_arg[i] = path_args[i];
+		size_t n = strlen(host_paths[i]) + 1;
+		memcpy(block + off, host_paths[i], n);
+		off += n;
+	}
+	free(st->block);
+	st->block = block;
+	st->block_len = total;
+	st->npaths = npaths;
+	return 0;
+}
+
+static int is_write_intent(pid_t tid, enum xyz_sc_id id,
+			    const struct xyz_sc_info *info,
+			    const struct xyz_regs *regs)
+{
+	if (info->invalidates)
+		return 1;
+	switch (id) {
+	case XYZ_SC_open:
+	case XYZ_SC_openat:
+	case XYZ_SC_openat2: {
+		unsigned long flags;
+		int arg = info->flags_arg[0];
+		if (id == XYZ_SC_openat2) {
+			unsigned long p = xyz_regs_arg(regs, arg);
+			uint64_t how_flags = 0;
+			flags = 0;
+			if (p && xyz_mem_read(tid, p, &how_flags,
+					       sizeof(how_flags)) == 0)
+				flags = (unsigned long)how_flags;
+		} else {
+			flags = xyz_regs_arg(regs, arg);
+		}
+		return (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC |
+				  O_APPEND)) != 0;
+	}
+	case XYZ_SC_chmod:
+	case XYZ_SC_fchmodat:
+	case XYZ_SC_fchmodat2:
+	case XYZ_SC_utime:
+	case XYZ_SC_utimes:
+	case XYZ_SC_futimesat:
+	case XYZ_SC_utimensat:
+	case XYZ_SC_truncate:
+	case XYZ_SC_setxattr:
+	case XYZ_SC_lsetxattr:
+	case XYZ_SC_removexattr:
+	case XYZ_SC_lremovexattr:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Exec rewriting                                                      */
+/* ------------------------------------------------------------------ */
+
+static int read_argv(pid_t tid, unsigned long argv_addr,
+		      unsigned long **argv_out, int *argc_out)
+{
+	if (!argv_addr)
+		return -EFAULT;
+	const int cap = 1024;
+	unsigned long *argv = malloc(sizeof(*argv) * (size_t)cap);
+	if (!argv)
+		return -ENOMEM;
+	int argc = 0;
+	for (; argc < cap; argc++) {
+		unsigned long ptr;
+		if (xyz_mem_read(tid, argv_addr +
+				  (unsigned long)argc * sizeof(unsigned long),
+				  &ptr, sizeof(ptr)) < 0) {
+			free(argv);
+			return -EFAULT;
+		}
+		argv[argc] = ptr;
+		if (ptr == 0)
+			break;
+	}
+	if (argc >= cap) {
+		free(argv);
+		return -E2BIG;
+	}
+	*argv_out = argv;
+	*argc_out = argc;
+	return 0;
+}
+
+static int is_glibc_loader(const char *interp)
+{
+	return strstr(interp, "ld-linux") != NULL;
+}
+
+/*
+ * Builds an exec block for a script or a dynamically linked ELF.
+ * Returns 1 if the block was attached (argv rewritten), 0 to fall back to
+ * plain path translation, negative errno on a hard failure.
+ */
+static int prepare_exec_block(pid_t tid, struct tid_state *st,
+			       const struct xyz_sc_info *info,
+			       const char *cwd, unsigned long path_ptr,
+			       const struct xyz_resolved *res,
+			       unsigned long argv_arg)
+{
+	if (access(res->host, X_OK) != 0)
+		return 0;
+
+	char interp[XYZ_PATH_MAX];
+	char script_arg[XYZ_PATH_MAX];
+	interp[0] = '\0';
+	script_arg[0] = '\0';
+	int kind = xyz_inspect_exec(res->host, interp, sizeof(interp),
+				     script_arg, sizeof(script_arg));
+	if (kind <= 0)
+		return 0;
+
+	unsigned long *orig_argv = NULL;
+	int orig_argc = 0;
+	if (read_argv(tid, xyz_regs_arg(&st->orig_regs, (int)argv_arg),
+		      &orig_argv, &orig_argc) < 0)
+		return 0;
+
+	char interp_cwd[XYZ_PATH_MAX];
+	if (interp[0] == '/')
+		copy_str(interp_cwd, sizeof(interp_cwd), "/");
+	else
+		copy_str(interp_cwd, sizeof(interp_cwd), cwd);
+	struct xyz_resolved ires;
+	int ir = xyz_resolve(interp_cwd, interp, 1, &ires);
+	if (ir < 0) {
+		free(orig_argv);
+		return 0;
+	}
+
+	int glibc = kind == 2 && is_glibc_loader(interp);
+	XYZ_DBG("  exec inspect kind=%d interp='%s' glibc=%d", kind, interp, glibc);
+
+	/* Strings placed in the block, in order.  ires.host is always last so
+	 * its offset is recorded as the translated exec path. */
+	const char *strs[4];
+	int nstr = 0;
+	int interp_idx = nstr;
+	strs[nstr++] = interp;
+	int arg_idx = -1;
+	if (kind == 1 && script_arg[0]) {
+		arg_idx = nstr;
+		strs[nstr++] = script_arg;
+	}
+	int opt_idx = -1;
+	if (glibc) {
+		opt_idx = nstr;
+		strs[nstr++] = "--argv0";
+	}
+	int host_idx = nstr;
+	strs[nstr++] = ires.host;
+
+	size_t str_total = 0;
+	for (int i = 0; i < nstr; i++)
+		str_total += strlen(strs[i]) + 1;
+	size_t aligned = (str_total + sizeof(unsigned long) - 1) &
+			  ~(sizeof(unsigned long) - 1);
+	size_t max_ptrs = (size_t)orig_argc + 8;
+	size_t block_len = aligned +
+			    (max_ptrs + 1) * sizeof(unsigned long);
+	unsigned char *block = calloc(1, block_len);
+	struct argv_slot *slots = calloc(max_ptrs + 1, sizeof(*slots));
+	if (!block || !slots) {
+		free(block);
+		free(slots);
+		free(orig_argv);
+		return -ENOMEM;
+	}
+
+	size_t str_off[4];
+	size_t off = 0;
+	for (int i = 0; i < nstr; i++) {
+		str_off[i] = off;
+		size_t n = strlen(strs[i]) + 1;
+		memcpy(block + off, strs[i], n);
+		off += n;
+	}
+
+	int n = 0;
+	slots[n].is_block = 1;
+	slots[n].off = str_off[interp_idx];
+	n++;
+	if (kind == 1) {
+		if (arg_idx >= 0) {
+			slots[n].is_block = 1;
+			slots[n].off = str_off[arg_idx];
+			n++;
+		}
+		slots[n].is_block = 0;
+		slots[n].abs = path_ptr;
+		n++;
+		for (int i = 1; i < orig_argc; i++) {
+			slots[n].is_block = 0;
+			slots[n].abs = orig_argv[i];
+			n++;
+		}
+	} else {
+		if (glibc) {
+			slots[n].is_block = 1;
+			slots[n].off = str_off[opt_idx];
+			n++;
+			slots[n].is_block = 0;
+			slots[n].abs = orig_argc > 0 ? orig_argv[0] : path_ptr;
+			n++;
+		}
+		slots[n].is_block = 0;
+		slots[n].abs = path_ptr;
+		n++;
+		for (int i = 1; i < orig_argc; i++) {
+			slots[n].is_block = 0;
+			slots[n].abs = orig_argv[i];
+			n++;
+		}
+	}
+	slots[n].is_block = 0;
+	slots[n].abs = 0;
+	n++;
+	free(orig_argv);
+
+	free(st->block);
+	free(st->argv_slots);
+	st->block = block;
+	st->block_len = block_len;
+	st->npaths = 1;
+	st->path_off[0] = str_off[host_idx];
+	st->path_arg[0] = info->path_arg[0];
+	st->has_argv = 1;
+	st->argv_off = aligned;
+	st->argv_arg = (int)argv_arg;
+	st->argv_slots = slots;
+	st->n_argv_slots = n;
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Interception preparation                                           */
+/* ------------------------------------------------------------------ */
+
+static int prepare_syscall(pid_t tid, struct tid_state *st,
+			    const struct xyz_regs *regs)
+{
+	int nr = (int)xyz_regs_nr(regs);
+	int id = xyz_sc_from_nr(nr);
+	if (id < 0)
+		return 0;
+	const struct xyz_sc_info *info = xyz_sc_info((enum xyz_sc_id)id);
+	if (!info)
+		return 0;
+	if (!g_started && !info->is_exec)
+		return 0;
+
+	clear_pending(st);
+	st->sc_valid = 1;
+	st->sc_id = (enum xyz_sc_id)id;
+	st->orig_regs = *regs;
+	st->force_path_arg = info->npaths > 0 ? info->path_arg[0] : -1;
+	st->post = info->post;
+	st->invalidates = info->invalidates;
+	st->invalidates_cwd = info->invalidates_cwd;
+
+	if (st->invalidates)
+		xyz_cache_clear();
+
+	switch (info->post) {
+	case XYZ_POST_STAT:
+	case XYZ_POST_STATX:
+		st->post_addr = xyz_regs_arg(regs, info->buf_arg);
+		break;
+	case XYZ_POST_GETCWD:
+		st->post_addr = xyz_regs_arg(regs, 0);
+		st->post_size = (size_t)xyz_regs_arg(regs, 1);
+		break;
+	case XYZ_POST_READLINK:
+		st->post_addr = xyz_regs_arg(regs, info->buf_arg);
+		st->post_size = (size_t)xyz_regs_arg(regs,
+						     info->readlink_size_arg);
+		break;
+	case XYZ_POST_GETRES:
+		st->post_addr = xyz_regs_arg(regs, 0);
+		st->post_addr2 = xyz_regs_arg(regs, 1);
+		st->post_addr3 = xyz_regs_arg(regs, 2);
+		break;
+	case XYZ_POST_CAPGET:
+		st->post_addr = xyz_regs_arg(regs, 1);
+		break;
+	default:
+		break;
+	}
+
+	if (info->npaths > 0) {
+		char cwd[XYZ_PATH_MAX];
+		char guest_path[2][XYZ_PATH_MAX];
+		char host_path[2][XYZ_PATH_MAX];
+		int path_args[2];
+		int ok_paths = 0;
+		int is_exec = info->is_exec;
+
+		for (int i = 0; i < info->npaths; i++) {
+			int argi = info->path_arg[i];
+			unsigned long ptr = xyz_regs_arg(regs, argi);
+			size_t plen = 0;
+
+			if (ptr == 0) {
+				if (id == XYZ_SC_utimensat ||
+				    id == XYZ_SC_fanotify_mark)
+					continue;
+				st->force_error = -EFAULT;
+				break;
+			}
+			int er = xyz_read_cstr(tid, ptr, guest_path[i],
+						sizeof(guest_path[i]), &plen);
+			if (er < 0) {
+				st->force_error = er;
+				break;
+			}
+			if (plen == 0) {
+				unsigned long flags = 0;
+				if (info->follow[i] == XYZ_FOLLOW_FLAGS)
+					flags = xyz_regs_arg(regs,
+							      info->flags_arg[i]);
+				if (info->follow[i] == XYZ_FOLLOW_LINKAT)
+					flags = xyz_regs_arg(regs,
+							      info->flags_arg[0]);
+				if ((flags & AT_EMPTY_PATH) != 0)
+					continue;
+				if (is_exec) {
+					st->force_error = -ENOENT;
+					break;
+				}
+				continue;
+			}
+
+			int dirfd = AT_FDCWD;
+			if (info->dirfd_arg[i] >= 0)
+				dirfd = (int)xyz_regs_arg(regs,
+							   info->dirfd_arg[i]);
+			if (dirfd == AT_FDCWD) {
+				if (get_guest_cwd(tid, st, cwd, sizeof(cwd)) < 0)
+					copy_str(cwd, sizeof(cwd), "/");
+			} else {
+				int gr = get_dirfd_guest(tid, dirfd, cwd,
+							  sizeof(cwd));
+				if (gr < 0) {
+					st->force_error = gr;
+					break;
+				}
+			}
+
+			int follow = 1;
+			unsigned long flags = 0;
+			switch (info->follow[i]) {
+			case XYZ_FOLLOW_NO:
+				follow = 0;
+				break;
+			case XYZ_FOLLOW_YES:
+				follow = 1;
+				break;
+			case XYZ_FOLLOW_OPEN: {
+				unsigned long fp =
+					xyz_regs_arg(regs, info->flags_arg[i]);
+				if (id == XYZ_SC_openat2) {
+					uint64_t how_flags = 0;
+					if (fp == 0 ||
+					    xyz_mem_read(tid, fp,
+							  &how_flags,
+							  sizeof(how_flags)) < 0)
+						how_flags = 0;
+					flags = (unsigned long)how_flags;
+				} else {
+					flags = fp;
+				}
+				follow = !((flags & O_NOFOLLOW) ||
+					   ((flags & (O_CREAT | O_EXCL)) ==
+					    (O_CREAT | O_EXCL)));
+				break;
+			}
+			case XYZ_FOLLOW_FLAGS:
+				flags = xyz_regs_arg(regs, info->flags_arg[i]);
+				follow = (flags & AT_SYMLINK_NOFOLLOW) == 0;
+				break;
+			case XYZ_FOLLOW_LINKAT:
+				flags = xyz_regs_arg(regs, info->flags_arg[0]);
+				follow = (flags & AT_SYMLINK_FOLLOW) != 0;
+				break;
+			default:
+				break;
+			}
+
+			struct xyz_resolved res;
+			int rr = xyz_resolve(cwd, guest_path[i], follow, &res);
+			XYZ_DBG("  resolve '%s' cwd=%s follow=%d -> rc=%d host=%s", guest_path[i], cwd, follow, rr, rr==0?res.host:"");
+			if (rr < 0) {
+				st->force_error = rr;
+				break;
+			}
+
+			if (res.loc >= 0 && xyz_root.binds[res.loc].ro &&
+			    is_write_intent(tid, (enum xyz_sc_id)id, info,
+					     regs)) {
+				st->force_error = -EROFS;
+				break;
+			}
+
+			if (is_exec) {
+				unsigned long argv_arg =
+					(id == XYZ_SC_execve) ? 1 : 2;
+				int pr = prepare_exec_block(tid, st, info, cwd,
+							     ptr, &res,
+							     argv_arg);
+				if (pr < 0) {
+					st->force_error = pr;
+					break;
+				}
+				if (pr == 1)
+					break;
+			}
+
+			if (ok_paths < 2) {
+				copy_str(host_path[ok_paths],
+					  sizeof(host_path[0]), res.host);
+				path_args[ok_paths] = argi;
+				ok_paths++;
+			}
+		}
+
+		XYZ_DBG("  paths ok=%d block=%p err=%d is_exec=%d", ok_paths, (void*)st->block, st->force_error, is_exec);
+		if (st->force_error == 0 && !st->block && ok_paths > 0) {
+			const char *host_ptrs[2];
+			for (int h = 0; h < ok_paths; h++)
+				host_ptrs[h] = host_path[h];
+			int pr = attach_path_block(st, host_ptrs,
+						    path_args, ok_paths);
+			if (pr < 0)
+				st->force_error = pr;
+		}
+
+		if (st->force_error == 0 && is_exec == 0) {
+			if (id == XYZ_SC_open || id == XYZ_SC_openat ||
+			    id == XYZ_SC_openat2) {
+				unsigned long fp = xyz_regs_arg(regs,
+					info->flags_arg[0]);
+				if (id == XYZ_SC_openat2) {
+					uint64_t how_flags = 0;
+					if (fp &&
+					    xyz_mem_read(tid, fp, &how_flags,
+							  sizeof(how_flags)) == 0)
+						fp = (unsigned long)how_flags;
+					else
+						fp = 0;
+				}
+				if (fp & (O_CREAT | O_TRUNC))
+					st->invalidates = 1;
+			}
+		}
+	}
+
+	if (st->force_error) {
+		free(st->block);
+		st->block = NULL;
+		st->block_len = 0;
+		st->has_argv = 0;
+	}
+
+	int fake = info->fake_skip;
+	st->need_exit = (st->block != NULL) || fake ||
+			 (st->post != XYZ_POST_NONE) ||
+			 st->force_error != 0 ||
+			 st->invalidates || st->invalidates_cwd;
+	if (g_mode != MODE_NESTED) {
+		st->modified = (st->block != NULL) || fake ||
+				st->force_error != 0;
+	} else {
+		st->modified = (st->block != NULL) ||
+				(st->force_error && st->force_path_arg >= 0);
+	}
+	if (info->is_exec)
+		g_started = 1;
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Finishing a syscall                                                */
+/* ------------------------------------------------------------------ */
+
+static void finish_syscall(pid_t tid, struct tid_state *st,
+			    const struct xyz_regs *cur)
+{
+	long ret = xyz_regs_ret(cur);
+	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
+
+	if (st->force_error) {
+		ret = st->force_error;
+	} else if (st->post != XYZ_POST_NONE) {
+		switch (st->post) {
+		case XYZ_POST_STAT:
+			if (ret == 0)
+				xyz_patch_stat(tid, st->post_addr, 0);
+			break;
+		case XYZ_POST_STATX:
+			if (ret == 0)
+				xyz_patch_statx(tid, st->post_addr);
+			break;
+		case XYZ_POST_GETCWD: {
+			if (ret > 0 && st->post_addr && st->post_size > 0) {
+				char buf[XYZ_PATH_MAX];
+				char guest[XYZ_PATH_MAX];
+				size_t cap = st->post_size;
+				if (cap > sizeof(buf) - 1)
+					cap = sizeof(buf) - 1;
+				if (cap > 1 &&
+				    xyz_mem_read(tid, st->post_addr, buf,
+						  cap) == 0) {
+					buf[cap] = '\0';
+					/* getcwd's NUL is within `ret` bytes. */
+					if (cap >= (size_t)ret)
+						buf[ret - 1] = '\0';
+					if (xyz_map_host_to_guest(buf, guest,
+								   sizeof(guest)) == 0) {
+						size_t gl = strlen(guest) + 1;
+						if (gl <= st->post_size) {
+							xyz_mem_write(tid,
+								       st->post_addr,
+								       guest, gl);
+							ret = (long)gl;
+						}
+					} else if (st->post_size >= 2) {
+						xyz_mem_write(tid,
+							       st->post_addr,
+							       "/", 2);
+						ret = 2;
+					}
+				} else if (st->post_size >= 2) {
+					xyz_mem_write(tid, st->post_addr, "/", 2);
+					ret = 2;
+				}
+			}
+			break;
+		}
+		case XYZ_POST_READLINK: {
+			if (ret > 0 && st->post_addr) {
+				size_t rlen = (size_t)ret;
+				if (rlen > XYZ_PATH_MAX - 1)
+					rlen = XYZ_PATH_MAX - 1;
+				char buf[XYZ_PATH_MAX];
+				char guest[XYZ_PATH_MAX];
+				if (xyz_mem_read(tid, st->post_addr, buf,
+						  rlen) == 0) {
+					buf[rlen] = '\0';
+					if (xyz_map_host_to_guest(buf, guest,
+								   sizeof(guest)) == 0) {
+						size_t gl = strlen(guest);
+						size_t wlen = gl;
+						if (wlen > st->post_size)
+							wlen = st->post_size;
+						if (wlen > 0)
+							xyz_mem_write(tid,
+								st->post_addr,
+								guest, wlen);
+						ret = (long)wlen;
+					}
+				}
+			}
+			break;
+		}
+		case XYZ_POST_RET0:
+			ret = 0;
+			break;
+		case XYZ_POST_GETRES: {
+			if (ret == 0) {
+				unsigned int zero = 0;
+				if (st->post_addr)
+					xyz_mem_write(tid, st->post_addr,
+						       &zero, sizeof(zero));
+				if (st->post_addr2)
+					xyz_mem_write(tid, st->post_addr2,
+						       &zero, sizeof(zero));
+				if (st->post_addr3)
+					xyz_mem_write(tid, st->post_addr3,
+						       &zero, sizeof(zero));
+			}
+			break;
+		}
+		case XYZ_POST_CAPGET: {
+			if (st->post_addr) {
+				unsigned int caps[6];
+				for (int i = 0; i < 6; i++)
+					caps[i] = 0xffffffffu;
+				uint32_t version = 0;
+				xyz_mem_read(tid,
+					xyz_regs_arg(&st->orig_regs, 0),
+					&version, sizeof(version));
+				size_t n = version == 0x20080522 ? 24 : 12;
+				xyz_mem_write(tid, st->post_addr, caps, n);
+			}
+			ret = 0;
+			break;
+		}
+		default:
+			break;
+		}
+	}
+	if (info && info->fake_skip)
+		ret = 0;
+
+	if (st->invalidates_cwd && ret == 0)
+		cwd_clear_all();
+	if (st->invalidates && ret == 0)
+		xyz_cache_clear();
+
+	if (st->modified) {
+		struct xyz_regs out = st->orig_regs;
+		xyz_regs_set_ret(&out, ret);
+		xyz_setregs(tid, &out);
+	} else if (ret != xyz_regs_ret(cur)) {
+		struct xyz_regs out = *cur;
+		xyz_regs_set_ret(&out, ret);
+		xyz_setregs(tid, &out);
+	}
+
+	clear_pending(st);
+}
+
+/* ------------------------------------------------------------------ */
+/* Stop handlers                                                       */
+/* ------------------------------------------------------------------ */
+
+static void resume_syscall(pid_t tid, int sig)
+{
+	if (ptrace(PTRACE_SYSCALL, tid, 0, (void *)(long)sig) < 0 &&
+	    errno != ESRCH)
+		xyz_log("ptrace(SYSCALL, %d): %s", (int)tid, strerror(errno));
+}
+
+static void resume_cont(pid_t tid, int sig)
+{
+	if (ptrace(PTRACE_CONT, tid, 0, (void *)(long)sig) < 0 &&
+	    errno != ESRCH)
+		xyz_log("ptrace(CONT, %d): %s", (int)tid, strerror(errno));
+}
+
+static void resume_plain(pid_t tid, struct tid_state *st, int sig)
+{
+	if (g_mode == MODE_SECCOMP && !st->in_syscall)
+		resume_cont(tid, sig);
+	else
+		resume_syscall(tid, sig);
+}
+
+static void handle_seccomp_event(pid_t tid, struct tid_state *st)
+{
+	struct xyz_regs regs;
+	if (xyz_getregs(tid, &regs) < 0) {
+		resume_cont(tid, 0);
+		return;
+	}
+	if (g_mode != MODE_NESTED)
+		g_mode = MODE_SECCOMP;
+	XYZ_DBG("seccomp event tid=%d nr=%ld", (int)tid, xyz_regs_nr(&regs));
+	int handled = prepare_syscall(tid, st, &regs);
+	XYZ_DBG("seccomp event handled=%d id=%d", handled, (int)st->sc_id);
+	if (handled && st->need_exit) {
+		if (st->modified) {
+			struct xyz_regs mod;
+			if (write_block_and_build_regs(tid, st, &mod) == 0)
+				xyz_setregs(tid, &mod);
+		}
+		st->in_syscall = 1;
+		resume_syscall(tid, 0);
+	} else {
+		if (handled)
+			clear_pending(st);
+		resume_cont(tid, 0);
+	}
+}
+
+static void handle_syscall_ptrace(pid_t tid, struct tid_state *st)
+{
+	struct xyz_regs regs;
+	if (xyz_getregs(tid, &regs) < 0) {
+		resume_syscall(tid, 0);
+		return;
+	}
+
+	XYZ_DBG("ptrace syscall tid=%d in=%d nr=%ld", (int)tid, st->in_syscall, xyz_regs_nr(&regs));
+	if (!st->in_syscall) {
+		int handled = prepare_syscall(tid, st, &regs);
+		XYZ_DBG("  prepared handled=%d id=%d mod=%d need_exit=%d err=%d", handled, (int)st->sc_id, st->modified, st->need_exit, st->force_error);
+		if (handled && st->modified) {
+			struct xyz_regs mod;
+			if (write_block_and_build_regs(tid, st, &mod) == 0)
+				xyz_setregs(tid, &mod);
+		}
+		st->in_syscall = 1;
+	} else {
+		if (st->sc_valid)
+			finish_syscall(tid, st, &regs);
+		st->in_syscall = 0;
+	}
+	resume_syscall(tid, 0);
+}
+
+static void handle_syscall_seccomp_exit(pid_t tid, struct tid_state *st)
+{
+	struct xyz_regs regs;
+	if (xyz_getregs(tid, &regs) == 0 && st->sc_valid)
+		finish_syscall(tid, st, &regs);
+	st->in_syscall = 0;
+	resume_cont(tid, 0);
+}
+
+static void handle_syscall_nested(pid_t tid, struct tid_state *st)
+{
+	struct xyz_regs regs;
+	if (xyz_getregs(tid, &regs) < 0) {
+		resume_syscall(tid, 0);
+		return;
+	}
+
+	XYZ_DBG("nested tid=%d phase=%d nr=%ld pc=%lx", (int)tid, st->phase, xyz_regs_nr(&regs), xyz_regs_pc(&regs));
+	switch (st->phase) {
+	case PH_IDLE: {
+		if (g_started && in_outer_engine(xyz_regs_pc(&regs))) {
+			resume_syscall(tid, 0);
+			return;
+		}
+		int handled = prepare_syscall(tid, st, &regs);
+		XYZ_DBG("  nested prepared handled=%d id=%d mod=%d need_exit=%d err=%d", handled, (int)st->sc_id, st->modified, st->need_exit, st->force_error);
+		/* A syscall we learned is not trapped by the outer sandbox
+		 * runs natively, so its register rewrite has to happen at
+		 * entry (and its exit stop is the real result). */
+		if (handled && st->sc_id >= 0 && st->sc_id < XYZ_SC_COUNT &&
+		    g_nested_notrap[st->sc_id] && st->modified) {
+			struct xyz_regs mod;
+			if (write_block_and_build_regs(tid, st, &mod) == 0)
+				xyz_setregs(tid, &mod);
+		}
+		st->phase = handled ? PH_ENTRY : PH_IDLE;
+		resume_syscall(tid, 0);
+		return;
+	}
+	case PH_ENTRY:
+		if (st->sc_id >= 0 && st->sc_id < XYZ_SC_COUNT &&
+		    g_nested_notrap[st->sc_id]) {
+			if (st->sc_valid)
+				finish_syscall(tid, st, &regs);
+			st->phase = PH_IDLE;
+			resume_syscall(tid, 0);
+			return;
+		}
+		st->pre_exit_regs = regs;
+		st->phase = PH_WAIT_SIGSYS;
+		resume_syscall(tid, 0);
+		return;
+	case PH_WAIT_SIGSYS: {
+		if (st->sc_valid)
+			finish_syscall(tid, st, &st->pre_exit_regs);
+		if (st->sc_id >= 0 && st->sc_id < XYZ_SC_COUNT)
+			g_nested_notrap[st->sc_id] = 1;
+		st->phase = PH_IDLE;
+		if (g_started && in_outer_engine(xyz_regs_pc(&regs))) {
+			resume_syscall(tid, 0);
+			return;
+		}
+		int handled = prepare_syscall(tid, st, &regs);
+		st->phase = handled ? PH_ENTRY : PH_IDLE;
+		resume_syscall(tid, 0);
+		return;
+	}
+	case PH_INSIG:
+		if (xyz_regs_nr(&regs) == __NR_rt_sigreturn)
+			st->phase = st->sc_valid ? PH_FINAL : PH_IDLE;
+		resume_syscall(tid, 0);
+		return;
+	case PH_FINAL:
+		XYZ_DBG("  nested final nr=%ld ret=%ld", xyz_regs_nr(&regs), xyz_regs_ret(&regs));
+		if (st->sc_valid)
+			finish_syscall(tid, st, &regs);
+		st->phase = PH_IDLE;
+		resume_syscall(tid, 0);
+		return;
+	default:
+		st->phase = PH_IDLE;
+		resume_syscall(tid, 0);
+		return;
+	}
+}
+
+static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
+{
+	if (sig == SIGSYS && is_seccomp_siginfo(tid)) {
+		XYZ_DBG("nested SIGSYS tid=%d sc_valid=%d phase=%d", (int)tid, st->sc_valid, st->phase);
+		if (g_mode == MODE_NESTED) {
+			if (st->sc_valid &&
+			    (st->phase == PH_ENTRY ||
+			     st->phase == PH_WAIT_SIGSYS)) {
+				struct xyz_regs mod;
+				if (write_block_and_build_regs(tid, st,
+								&mod) == 0)
+					xyz_setregs(tid, &mod);
+			}
+			st->phase = PH_INSIG;
+			st->in_sigsys = 1;
+			ptrace(PTRACE_SYSCALL, tid, 0,
+			       (void *)(long)SIGSYS);
+			return;
+		}
+		g_mode = MODE_NESTED;
+		refresh_outer_maps(tid);
+		if (st->sc_valid) {
+			struct xyz_regs mod;
+			if (write_block_and_build_regs(tid, st, &mod) == 0)
+				xyz_setregs(tid, &mod);
+		}
+		st->phase = PH_INSIG;
+		st->in_sigsys = 1;
+		ptrace(PTRACE_SYSCALL, tid, 0, (void *)(long)SIGSYS);
+		return;
+	}
+	resume_plain(tid, st, sig);
+}
+
+/* ------------------------------------------------------------------ */
+/* Main loop                                                            */
+/* ------------------------------------------------------------------ */
+
+int xyz_trace_main(pid_t child)
+{
+	refresh_outer_maps(getpid());
+
+	int st;
+	if (waitpid(child, &st, 0) < 0) {
+		xyz_log("waitpid: %s", strerror(errno));
+		return 1;
+	}
+	if (!WIFSTOPPED(st)) {
+		if (WIFEXITED(st))
+			return WEXITSTATUS(st);
+		if (WIFSIGNALED(st))
+			return 128 + WTERMSIG(st);
+		return 1;
+	}
+
+	unsigned long options = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK |
+				 PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE |
+				 PTRACE_O_TRACEEXEC | PTRACE_O_TRACESECCOMP |
+				 PTRACE_O_EXITKILL;
+	if (ptrace(PTRACE_SETOPTIONS, child, 0, (void *)options) < 0)
+		xyz_log("ptrace(SETOPTIONS): %s", strerror(errno));
+	resume_syscall(child, 0);
+
+	int main_status = 0;
+	int main_exited = 0;
+	for (;;) {
+		pid_t tid = waitpid(-1, &st, __WALL);
+		if (tid < 0) {
+			if (errno == EINTR)
+				continue;
+			if (errno == ECHILD)
+				break;
+			xyz_log("waitpid: %s", strerror(errno));
+			break;
+		}
+		if (WIFEXITED(st) || WIFSIGNALED(st)) {
+			if (tid == child) {
+				main_exited = 1;
+				main_status = st;
+			}
+			struct tid_state *ts = state_find(tid);
+			if (ts)
+				state_free(ts);
+			if (main_exited)
+				break;
+			continue;
+		}
+		if (!WIFSTOPPED(st))
+			continue;
+
+		int sig = WSTOPSIG(st);
+		int event = st >> 16;
+		XYZ_DBG("stop tid=%d sig=%d event=%d", (int)tid, sig, event);
+		struct tid_state *ts = state_get(tid);
+		if (!ts) {
+			resume_syscall(tid, event ? 0 : sig);
+			continue;
+		}
+
+		if (event == PTRACE_EVENT_FORK || event == PTRACE_EVENT_VFORK ||
+		    event == PTRACE_EVENT_CLONE) {
+			unsigned long newtid = 0;
+			ptrace(PTRACE_GETEVENTMSG, tid, 0, &newtid);
+			if (newtid) {
+				struct tid_state *nt = state_get((pid_t)newtid);
+				if (nt) {
+					nt->initial_stop = 1;
+					nt->cwd_valid = ts->cwd_valid;
+					if (ts->cwd_valid)
+						copy_str(nt->cwd_guest,
+							 sizeof(nt->cwd_guest),
+							 ts->cwd_guest);
+				}
+			}
+			if (g_mode == MODE_SECCOMP)
+				resume_cont(tid, 0);
+			else
+				resume_syscall(tid, 0);
+			continue;
+		}
+		if (event == PTRACE_EVENT_VFORK_DONE) {
+			resume_plain(tid, ts, 0);
+			continue;
+		}
+		if (event == PTRACE_EVENT_EXEC) {
+			clear_pending(ts);
+			ts->in_syscall = 0;
+			ts->phase = PH_IDLE;
+			ts->in_sigsys = 0;
+			ts->cwd_valid = 0;
+			g_started = 1;
+			if (g_mode == MODE_NESTED)
+				refresh_outer_maps(tid);
+			if (g_mode == MODE_SECCOMP)
+				resume_cont(tid, 0);
+			else
+				resume_syscall(tid, 0);
+			continue;
+		}
+		if (event == PTRACE_EVENT_SECCOMP) {
+			handle_seccomp_event(tid, ts);
+			continue;
+		}
+		if (event) {
+			resume_plain(tid, ts, 0);
+			continue;
+		}
+
+		if (ts->fresh) {
+			/* First stop of an auto-attached child is the kernel's
+			 * SIGSTOP; never forward it to the guest. */
+			ts->fresh = 0;
+			if (sig == SIGSTOP) {
+				ts->initial_stop = 0;
+				resume_plain(tid, ts, 0);
+				continue;
+			}
+		}
+
+		if (sig == (SIGTRAP | 0x80)) {
+			if (g_mode == MODE_NESTED)
+				handle_syscall_nested(tid, ts);
+			else if (g_mode == MODE_SECCOMP && ts->in_syscall)
+				handle_syscall_seccomp_exit(tid, ts);
+			else if (g_mode == MODE_SECCOMP)
+				resume_cont(tid, 0);
+			else
+				handle_syscall_ptrace(tid, ts);
+			continue;
+		}
+
+		if (sig == SIGSTOP && ts->initial_stop) {
+			ts->initial_stop = 0;
+			ts->fresh = 0;
+			resume_plain(tid, ts, 0);
+			continue;
+		}
+
+		handle_signal_stop(tid, ts, sig);
+	}
+
+	if (main_exited) {
+		if (WIFEXITED(main_status))
+			return WEXITSTATUS(main_status);
+		if (WIFSIGNALED(main_status))
+			return 128 + WTERMSIG(main_status);
+	}
+	return 1;
+}

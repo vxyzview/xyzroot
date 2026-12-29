@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# End-to-end tests for xyzroot.
+#
+# Usage: tests/run-tests.sh <path to xyzroot binary>
+#
+# Builds a throwaway rootfs around the host's static busybox, cross-checks
+# path translation, binds, identity faking, exec (scripts, ELF interpreters),
+# threads/fork, stdin/stdout and exit status.
+set -u
+
+ENGINE=${1:?usage: run-tests.sh <xyzroot binary>}
+ENGINE=$(cd "$(dirname "$ENGINE")" && pwd)/$(basename "$ENGINE")
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT_SRC=$(cd "$HERE/.." && pwd)
+CC=${CC:-cc}
+
+BUSYBOX=${BUSYBOX:-}
+if [ -z "$BUSYBOX" ]; then
+	for candidate in /usr/bin/busybox /bin/busybox; do
+		if [ -x "$candidate" ]; then BUSYBOX=$candidate; break; fi
+	done
+fi
+if [ -z "$BUSYBOX" ] || [ ! -x "$BUSYBOX" ]; then
+	echo "run-tests.sh: need a busybox binary (set BUSYBOX=...)" >&2
+	exit 2
+fi
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/xyzroot-test.XXXXXX")
+ROOT="$WORK/rootfs"
+BINDDIR="$WORK/bind"
+FIX="$WORK/fixtures"
+mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$ROOT/usr/bin" \
+	"$ROOT/home" "$ROOT/mnt" "$BINDDIR" "$FIX"
+chmod 1777 "$ROOT/tmp"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
+no() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
+
+# ---- build fixture programs ------------------------------------------
+$CC -O2 -o "$FIX/dyntest" "$HERE/fixtures/dyntest.c" || exit 2
+$CC -O2 -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
+$CC -O2 -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
+HAVE_STATIC_PIE=0
+if $CC -static-pie -O2 -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
+	HAVE_STATIC_PIE=1
+fi
+
+# ---- assemble the guest rootfs --------------------------------------
+cp "$BUSYBOX" "$ROOT/bin/busybox"
+chmod 755 "$ROOT/bin/busybox"
+for applet in sh cat echo ls id pwd stat chmod mkdir rmdir rm mv cp ln \
+	readlink sleep head tail grep env touch test true false uname chown \
+	kill wc; do
+	ln -sf busybox "$ROOT/bin/$applet"
+done
+printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
+printf 'hello from rootfs\n' > "$ROOT/hello.txt"
+ln -sf /etc/hostname "$ROOT/linkabs"
+ln -sf /etc/passwd "$ROOT/escape"
+ln -sf loop "$ROOT/loop"
+printf '#!/bin/sh\necho "script-ok:$0:$*"\n' > "$ROOT/script.sh"
+chmod 755 "$ROOT/script.sh"
+printf '#!/bin/sh -e\necho "optscript:$0:$*"\n' > "$ROOT/optscript.sh"
+chmod 755 "$ROOT/optscript.sh"
+ln -sf /script.sh "$ROOT/linkscript"
+printf '#!/bin/sh\necho no\n' > "$ROOT/noexec"
+chmod 644 "$ROOT/noexec"
+printf 'bind-data\n' > "$BINDDIR/f"
+
+cp "$FIX/dyntest" "$ROOT/bin/dyntest"
+cp "$FIX/threadtest" "$ROOT/bin/threadtest"
+cp "$FIX/dirtest" "$ROOT/bin/dirtest"
+[ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
+
+# Copy every shared library the dynamic fixtures need, at the same paths
+# inside the guest, so PT_INTERP and ld.so find them.
+copy_deps() {
+	ldd "$1" 2>/dev/null | while IFS= read -r line; do
+		local p=""
+		if [[ "$line" == *"=> /"* ]]; then
+			p=$(printf '%s' "$line" | awk '{print $3}')
+		elif [[ "$line" =~ ^[[:space:]]*(/[^[:space:]]+) ]]; then
+			p="${BASH_REMATCH[1]}"
+		fi
+		if [ -n "$p" ] && [ -e "$p" ]; then
+			local dest="$ROOT$p"
+			mkdir -p "$(dirname "$dest")"
+			cp -L "$p" "$dest"
+		fi
+	done
+}
+copy_deps "$FIX/dyntest"
+copy_deps "$FIX/dirtest"
+copy_deps "$FIX/threadtest"
+
+OUTFILE="$WORK/out"
+ERRFILE="$WORK/err"
+OUT=""
+ERR=""
+RC=0
+run_engine() {
+	"$ENGINE" "$@" >"$OUTFILE" 2>"$ERRFILE"
+	RC=$?
+	OUT=$(cat "$OUTFILE")
+	ERR=$(cat "$ERRFILE")
+}
+expect_eq() { # name expected
+	if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected [$2], got [$3] (rc=$RC, err=$ERR)"; fi
+}
+expect_contains() { # name needle haystack
+	if [[ "$3" == *"$2"* ]]; then ok "$1"; else no "$1" "missing [$2] in [$3] (rc=$RC, err=$ERR)"; fi
+}
+expect_not_contains() {
+	if [[ "$3" != *"$2"* ]]; then ok "$1"; else no "$1" "unexpected [$2] in [$3]"; fi
+}
+
+# ---- argument handling ----------------------------------------------
+"$ENGINE" >/dev/null 2>"$ERRFILE"
+rc=$?
+if [ $rc -eq 2 ] && grep -q "usage:" "$ERRFILE"; then ok "usage without args exits 2"
+else no "usage without args exits 2" "rc=$rc err=$(cat "$ERRFILE")"; fi
+
+# ---- basic exec -----------------------------------------------------
+run_engine -r "$ROOT" -- /bin/sh -c 'echo hello'
+expect_eq "basic shell echo" "hello" "$OUT"
+expect_eq "basic shell exit 0" 0 "$RC"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'exit 7'
+expect_eq "exit code propagated" 7 "$RC"
+
+run_engine -r "$ROOT" -- /bin/echo direct
+expect_eq "direct applet exec" "direct" "$OUT"
+
+run_engine -r "$ROOT" -- /nope
+expect_eq "missing command exits 127" 127 "$RC"
+expect_contains "missing command error" "cannot exec /nope" "$ERR"
+
+run_engine -r "$ROOT" -- /noexec
+expect_eq "non-executable exits 126" 126 "$RC"
+expect_contains "non-executable error" "Permission denied" "$ERR"
+
+# ---- confinement ----------------------------------------------------
+run_engine -r "$ROOT" -- /bin/cat /etc/hostname
+expect_eq "rootfs /etc/hostname" "xyzroot-guest" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'if [ -e /etc/os-release ]; then echo leaked; else echo confined; fi'
+expect_eq "host files not visible" "confined" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/cat /linkabs
+expect_eq "absolute symlink resolves in guest root" "xyzroot-guest" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/cat /escape
+if [ $RC -ne 0 ] && [ -z "$OUT" ] && [[ "$ERR" == *"No such file"* ]]; then
+	ok "absolute symlink cannot escape rootfs"
+else
+	no "absolute symlink cannot escape rootfs" "rc=$RC out=[$OUT] err=[$ERR]"
+fi
+
+run_engine -r "$ROOT" -- /bin/cat /../../etc/hostname
+expect_eq ".. is clamped at guest root" "xyzroot-guest" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/cat /loop
+if [ $RC -ne 0 ] && [[ "$ERR" == *"Too many levels of symbolic links"* ]]; then
+	ok "symlink loop reports ELOOP"
+else
+	no "symlink loop reports ELOOP" "rc=$RC err=[$ERR]"
+fi
+
+# ---- cwd and relative paths ----------------------------------------
+run_engine -r "$ROOT" -- /bin/sh -c 'cd /etc; /bin/pwd; cat hostname'
+expect_eq "relative path after chdir" $'/etc\nxyzroot-guest' "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'cd /etc; cat ../hello.txt'
+expect_eq ".. from subdirectory" "hello from rootfs" "$OUT"
+
+(cd "$ROOT/etc" && "$ENGINE" -r "$ROOT" -- /bin/sh -c '/bin/pwd; cat hostname') \
+	>"$OUTFILE" 2>"$ERRFILE"
+RC=$?
+OUT=$(cat "$OUTFILE")
+ERR=$(cat "$ERRFILE")
+expect_eq "engine started with cwd inside rootfs" $'/etc\nxyzroot-guest' "$OUT"
+
+# ---- identity -------------------------------------------------------
+run_engine -r "$ROOT" -- /bin/id
+expect_contains "guest sees uid 0" "uid=0 gid=0" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/stat -c '%u %g' /hello.txt
+expect_eq "stat reports root ownership" "0 0" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'touch /tmp/f; chown 123:456 /tmp/f; echo rc=$?; stat -c "%u %g" /tmp/f'
+expect_eq "chown is faked as root" $'rc=0\n0 0' "$OUT"
+
+# ---- filesystem operations -----------------------------------------
+run_engine -r "$ROOT" -- /bin/sh -c '
+cd /tmp
+mkdir d
+printf a > d/x
+mv d/x d/y
+ln d/y d/z
+ln -s d/y d/sl
+cat d/z; echo
+readlink d/sl
+rm d/y d/z d/sl
+rmdir d
+echo fsdone'
+expect_eq "mkdir/rename/link/symlink/unlink" $'a\nd/y\nfsdone' "$OUT"
+
+# ---- bind mounts ----------------------------------------------------
+run_engine -r "$ROOT" -b "$BINDDIR:/mnt" -- /bin/cat /mnt/f
+expect_eq "bind read" "bind-data" "$OUT"
+
+run_engine -r "$ROOT" -b "$BINDDIR:/mnt" -- /bin/sh -c 'echo made > /mnt/w'
+expect_eq "bind write exits 0" 0 "$RC"
+expect_eq "bind write reaches host" "made" "$(cat "$BINDDIR/w" 2>/dev/null)"
+
+run_engine -r "$ROOT" -b "$BINDDIR:/mnt" -- /bin/sh -c 'cd /mnt; /bin/pwd'
+expect_eq "getcwd inside bind" "/mnt" "$OUT"
+
+rm -f "$BINDDIR/new"
+run_engine -r "$ROOT" -b "$BINDDIR:/ro:ro" -- /bin/sh -c 'echo x > /ro/new'
+if [ $RC -ne 0 ] && [[ "$ERR" == *"Read-only file system"* ]] && [ ! -e "$BINDDIR/new" ]; then
+	ok "read-only bind rejects writes"
+else
+	no "read-only bind rejects writes" "rc=$RC err=[$ERR]"
+fi
+
+# ---- /dev/shm and /proc --------------------------------------------
+run_engine -r "$ROOT" -- /bin/sh -c 'echo shmdata > /dev/shm/t; cat /dev/shm/t'
+expect_eq "virtual /dev/shm" "shmdata" "$OUT"
+
+run_engine -r "$ROOT" -b /proc:/proc -- /bin/readlink /proc/self/exe
+expect_eq "/proc/self/exe shows guest path" "/bin/busybox" "$OUT"
+
+run_engine -r "$ROOT" -b /proc:/proc -- /bin/sh -c 'cd /etc; readlink /proc/self/cwd; cat /proc/self/cwd/hostname'
+expect_eq "/proc/self/cwd shows guest path" $'/etc\nxyzroot-guest' "$OUT"
+
+# ---- scripts and dynamic ELF ---------------------------------------
+run_engine -r "$ROOT" -- /script.sh a "b c"
+expect_eq "shebang script with args" "script-ok:/script.sh:a b c" "$OUT"
+
+run_engine -r "$ROOT" -- /optscript.sh x y
+expect_eq "shebang optional interpreter arg" "optscript:/optscript.sh:x y" "$OUT"
+
+run_engine -r "$ROOT" -- /linkscript z
+expect_eq "shebang script via symlink preserves argv" "script-ok:/linkscript:z" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/dyntest
+expect_eq "dynamic ELF (PT_INTERP) runs" \
+	$'dyn argv0=/bin/dyntest argc=1 uid=0 euid=0\ndyn cwd=/\ndyn hostname uid=0 gid=0\ndyn hello uid=0 gid=0' "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'exec -a custom0 /bin/dyntest'
+expect_contains "argv[0] preserved for dynamic ELF" "dyn argv0=custom0 argc=1" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'cd /bin; ./dyntest relarg'
+expect_contains "relative dynamic exec" "dyn argv0=./dyntest argc=2" "$OUT"
+expect_contains "relative dynamic exec cwd" "dyn cwd=/bin" "$OUT"
+
+if [ "$HAVE_STATIC_PIE" = 1 ]; then
+	run_engine -r "$ROOT" -- /bin/staticpie a b
+	expect_eq "static-PIE ELF runs" \
+		"staticpie argv0=/bin/staticpie argc=3 uid=0" "$OUT"
+fi
+
+run_engine -r "$ROOT" -- /bin/readlink /linkabs
+expect_eq "symlink target is not rewritten" "/etc/hostname" "$OUT"
+
+# ---- threads, fork, dirfds -----------------------------------------
+run_engine -r "$ROOT" -- /bin/threadtest
+expect_contains "pthreads complete" "counter=200" "$OUT"
+expect_contains "fork child exit code" "forkexit=42" "$OUT"
+expect_contains "fork child cwd" "forkchild cwd=/ uid=0" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/dirtest
+expect_eq "dirfd openat, chdir, fchdir, getcwd" \
+	$'hostname=xyzroot-guest\ncwd1=/tmp\ncwd2=/etc\nrelative=xyzroot-guest' "$OUT"
+
+# ---- stdin/stdout, env, signals ------------------------------------
+printf 'from-stdin\n' | "$ENGINE" -r "$ROOT" -- /bin/cat >"$OUTFILE" 2>"$ERRFILE"
+RC=$?
+OUT=$(cat "$OUTFILE")
+expect_eq "stdin/stdout pass through" "from-stdin" "$OUT"
+
+FOO=bar run_engine -r "$ROOT" -- /bin/sh -c 'echo "$FOO"'
+expect_eq "environment is passed through" "bar" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sh -c 'kill -9 $$'
+expect_eq "signal death reported as 128+sig" 137 "$RC"
+
+# ---- summary --------------------------------------------------------
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

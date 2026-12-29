@@ -1,0 +1,274 @@
+# xyzroot design
+
+## Goal
+
+Run an arbitrary Linux userland from an unprivileged Android app process,
+with the same observable contract as a `chroot`/bind-mount setup:
+
+- the guest's `/` is a directory tree (`-r ROOTFS`);
+- host directories can be mounted into the guest (`-b SRC:DST[:ro]`);
+- the guest sees uid/gid 0 and can run `#!` scripts and dynamically linked
+  ELF binaries;
+- the guest cannot reach paths outside the virtual tree;
+- everything is implemented in user space with kernel facilities available
+  to an ordinary app (no root, no user namespace, no `mount(2)`).
+
+Performance matters because this is an interactive terminal. The design
+minimizes the number of syscalls that cross the tracer boundary.
+
+## Language and ABI choice
+
+The implementation is **C11 (`gnu11`) plus inline assembly for raw syscall
+entry**. Reasons:
+
+- The core interface is the Linux syscall/register/ptrace ABI. C gives
+  direct access to `struct user_regs_struct`, kernel uapi headers and exact
+  register layouts without a runtime or FFI.
+- The Android NDK ships a complete C toolchain for all four Android ABIs
+  (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`). Rust and other languages
+  need extra target toolchains/linkage, and the target has to match the
+  guest rootfs ABI; a statically linked C binary is the smallest and most
+  predictable artifact.
+- Only the syscall instruction and the register accessors need assembly.
+  Everything else is portable C and is compiled once per ABI.
+- The engine is a static executable (`ET_EXEC`, no `PT_INTERP`) so it can be
+  exec'd from the app's native library directory without a JVM or Android
+  runtime.
+
+No source code is taken from proot, tawcroot or proot-distro. The engine
+only uses documented kernel interfaces.
+
+## Execution modes
+
+The tracer forks a child. The child stops with `SIGSTOP`, the tracer sets
+ptrace options (`PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK |
+PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
+PTRACE_O_TRACESECCOMP | PTRACE_O_EXITKILL`), and the child proceeds.
+
+The child tries to install our seccomp-BPF filter just before exec'ing the
+guest, then performs a probe `openat("/")`.
+
+| Mode | How it is chosen | Tracing strategy |
+| --- | --- | --- |
+| `MODE_SECCOMP` | probe produces `PTRACE_EVENT_SECCOMP` | only intercepted syscalls trap (`SECCOMP_RET_TRACE`); simple fake identity syscalls use `SECCOMP_RET_ERRNO` with data 0 and never stop |
+| `MODE_PTRACE` | no seccomp trap and no outer trap (filter installation unavailable) | every syscall traced with `PTRACE_SYSCALL`, still fully correct |
+| `MODE_NESTED` | probe produces a seccomp `SIGSYS` from an outer `RET_TRAP` sandbox | trace every syscall, forward the outer `SIGSYS`, re-apply translated arguments at the signal-delivery stop, bypass translation while the outer handler runs |
+
+### Seccomp fast path (`MODE_SECCOMP`)
+
+`filter.c` builds a classic BPF program:
+
+1. load `seccomp_data.arch`, compare against the compile-time
+   `AUDIT_ARCH_*`; mismatch returns `SECCOMP_RET_KILL`;
+2. load `seccomp_data.nr`;
+3. for every syscall in the canonical table, emit a `JEQ` + `RET` pair:
+   - `SECCOMP_RET_TRACE` for syscalls whose arguments/results the tracer
+     must rewrite;
+   - `SECCOMP_RET_ERRNO` (data 0) for `set*id`, `setgroups`, `chown`
+     family, `capset` and `getuid`/`geteuid`/`getgid`/`getegid`: the kernel
+     skips the syscall and returns 0 without a ptrace stop;
+4. default `SECCOMP_RET_ALLOW`.
+
+Thus `read`, `write`, `mmap`, `futex`, `clock_gettime` and every other
+syscall not in the table run natively and never enter the tracer.
+
+When the tracer receives `PTRACE_EVENT_SECCOMP` for a syscall that needs an
+argument rewrite, it modifies the saved registers, then resumes with
+`PTRACE_SYSCALL` to get the single syscall-exit stop, restores the original
+registers while keeping the return value, and resumes with `PTRACE_CONT`.
+For result-only fixups (stat/getcwd/readlink/getresuid/capget) no entry
+modification is needed; only the exit stop is used.
+
+### Fallback (`MODE_PTRACE`)
+
+If seccomp cannot be installed, all syscalls produce the standard
+entry/exit ptrace stops. The same `prepare_syscall()` / `finish_syscall()`
+code path handles them; only the stop classification differs. This is the
+portable baseline, slower than the filtered mode.
+
+### Nested compatibility (`MODE_NESTED`)
+
+Some environments run xyzroot inside another seccomp `RET_TRAP` sandbox
+(for example, the test device used to develop this repository runs inside
+the app's tawcroot-based sandbox). In that case, the outer filter intercepts
+the tracee's syscalls before the kernel executes them and expects its own
+`SIGSYS` handler to emulate them.
+
+xyzroot detects the first such `SIGSYS` (`si_code == SYS_SECCOMP`), switches
+to nested mode, and:
+
+1. forwards the `SIGSYS` signal to the tracee so the outer in-process handler
+   runs;
+2. at the signal-delivery stop, re-applies the translated path/argv register
+   values on top of the saved original registers;
+3. ignores syscalls originating from the outer handler until `rt_sigreturn`;
+4. bypasses translation for syscalls whose PC is inside a mapping containing
+   `tawcroot` (the outer engine's own loader);
+5. finalizes the syscall (post-fixups and register restore) at the final exit
+   stop after the outer handler.
+
+Scratch strings are placed in the tracee's stack mapping below the current
+stack pointer (64 KiB first, then smaller offsets, each verified with
+`process_vm_writev`). This keeps them alive while the outer signal frame and
+handler run.
+
+## Path translation
+
+`path.c` models the guest namespace as:
+
+- root location: `ROOTFS` (canonical host absolute path);
+- an ordered list of binds, each with canonical `src`, normalized `dst`,
+  `ro` flag, and a `passthrough` flag.
+
+Resolving `(dirfd, path, follow_final)`:
+
+1. Determine the starting guest directory:
+   - absolute path → `/`;
+   - `AT_FDCWD` → the tracee's cwd, read from `/proc/<tid>/cwd` and mapped
+     back into the guest namespace (cached per thread and invalidated on
+     `chdir`/`fchdir`);
+   - another dirfd → `/proc/<tid>/fd/<fd>`, mapped back to a guest path.
+2. Walk components, clamping `..` at `/`, and on each component:
+   - map the current guest path to a host path using the longest matching
+     bind destination, or the rootfs;
+   - for passthrough system binds (`/proc`, `/sys`, `/dev`, `/system`,
+     `/system_ext`, `/vendor`, `/product`, `/odm`, `/apex`,
+     `/linkerconfig`), stop resolving and let the kernel finish (this keeps
+     procfs magic links and device nodes working);
+   - otherwise `lstat()` the host path; if it is a symlink and the final
+     component should be followed, read it and splice the target into the
+     component queue (absolute targets restart at guest `/`, relative
+     targets stay in the symlink's directory, max 40 hops → `ELOOP`);
+   - a non-directory before the last component returns `ENOTDIR`;
+   - a missing component does not abort resolution: remaining components are
+     processed textually so that creation syscalls get the right target.
+3. Final mapping yields a host absolute path, the location (`rootfs` or bind
+   index) and the path relative to that location.
+
+Resolution results are cached in a 2048-entry direct-mapped hash table keyed
+by the raw absolute textual guest path and the `follow_final` flag. The cache
+is invalidated whenever a path-modifying syscall runs (`open` with
+`O_CREAT`/`O_TRUNC`, `mkdir*`, `rmdir`, `unlink*`, `rename*`, `link*`,
+`symlink*`, `mknod*`). All translated paths are written into the tracee's
+memory and passed as absolute host paths, so the kernel never follows a guest
+symlink that we did not resolve.
+
+Host-to-guest mapping is used for `getcwd`, `readlink` results, and cwd/fd
+tracking. It has a component-boundary suffix fallback for `/proc` magic links
+that expose an outer sandbox's real host path (only relevant in nested
+mode).
+
+### Read-only binds
+
+For a write-intent syscall (`open` with write/create/truncate/append flags,
+metadata-changing path syscalls, or path-modifying syscalls) whose resolved
+location is a bind with `ro`, the syscall is aborted and returns `-EROFS`.
+
+### `/dev/shm`
+
+After binds are loaded, if no bind targets `/dev/shm`, the engine creates
+`<ROOTFS>/tmp/.xyzroot-shm` (mode 1777) and adds a bind to `/dev/shm`. This
+gives POSIX shared-memory users a writable directory even when `/dev` is
+passthrough from an Android host without `/dev/shm`.
+
+## Intercepted syscalls
+
+The canonical table in `src/syscalls.c` covers the path-carrying syscall
+surface (`open`/`openat`/`openat2`, `stat`/`lstat`/`fstat`/`newfstatat`/
+`stat64`/`lstat64`/`fstat64`/`statx`, `statfs`/`statfs64`, `access`/
+`faccessat`/`faccessat2`, `readlink`/`readlinkat`, `chdir`/`fchdir`,
+`chmod`/`fchmodat`/`fchmodat2`, `chown` family, `mkdir*`, `rmdir`,
+`unlink*`, `rename*`, `link*`, `symlink*`, `mknod*`, `utime`/`utimes`/
+`futimesat`/`utimensat`, `truncate`, `execve`/`execveat`, xattr path
+syscalls, `name_to_handle_at`, `inotify_add_watch`, `fanotify_mark`) plus
+identity and result syscalls (`getuid` family, `getresuid`/`getresgid`,
+`set*id`, `setgroups`, `capget`/`capset`, `getcwd`).
+
+Per-ABI syscall numbers come from the target's `<sys/syscall.h>`/`__NR_*`
+macros in `syscalls.c`. Unsupported macros on a given ABI are omitted at
+compile time (for example 32-bit `stat64` variants only exist on
+`arm`/`i386`, while `newfstatat` is used on 64-bit).
+
+## Result fixups
+
+- **stat / fstat / newfstatat / stat64 / fstat64 / stat64**: on success,
+  writes 0 to `st_uid` and `st_gid` in the tracee's buffer.
+  Offsets: aarch64 24/28; x86_64 28/32; arm/i386 `stat64` 24/28.
+- **statx**: writes 0 to `stx_uid` (offset 28) and `stx_gid` (32).
+- **getcwd**: maps the returned host path back to a guest path and updates
+  the buffer and return length.
+- **readlink/readlinkat**: if the returned target is a host path inside the
+  rootfs/bind tree (e.g. `/proc/self/exe`), maps it to a guest path and
+  updates the buffer and return length. Ordinary symlink targets are left
+  untouched.
+- **getresuid/getresgid**: writes three zero `u32` values.
+- **capget**: writes all-ones capability data for the header version.
+- **chdir/fchdir**: invalidates cached guest cwds.
+
+## Exec rewriting
+
+The kernel resolves `#!` interpreters and ELF `PT_INTERP` paths in the host
+root namespace, which would bypass the virtual root. `elf.c` inspects the
+already translated target and `prepare_exec_block()` in `trace.c` rewrites
+the exec arguments:
+
+- **`#!` script**: executes the guest interpreter with
+  `argv = [interpreter, (optional shebang arg), script-path, original argv[1..]]`,
+  matching the kernel's `binfmt_script` layout.
+- **ELF with `PT_INTERP`**: executes the guest interpreter (`ld-linux` or
+  another loader) directly with the program path as an argument. For glibc
+  loaders (`ld-linux*`) it uses `--argv0 <original argv[0]>` so `argv[0]` is
+  preserved; otherwise it uses the plain `[loader, program, args...]` form.
+- **Static / static-PIE ELF** and unrecognized files: plain path translation.
+
+The new argv array and strings are placed in the tracee's scratch area by
+the same block mechanism used for paths; pointers inside the block are fixed
+up after the scratch address is known. If the target is not executable
+(`access(X_OK) != 0`), no rewrite is done and the kernel produces the exact
+permission error. Failed execs print
+`xyzroot: cannot exec <path>: <reason>` and exit `127` (`ENOENT`/`ENOTDIR`)
+or `126` (other errors).
+
+## ABI layer (`src/arch.h`)
+
+| ABI | Registers used | Syscall number | Return | `NT_PRSTATUS` payload |
+| --- | --- | --- | --- | --- |
+| aarch64 | x0–x5 | x8 | x0 | `struct user_pt_regs` (31 regs + sp + pc + pstate) |
+| arm | r0–r5 | r7 | r0 | `uregs[18]` |
+| x86_64 | rdi, rsi, rdx, r10, r8, r9 | orig_rax | rax | `struct user_regs_struct` |
+| i386 | ebx, ecx, edx, esi, edi, ebp | orig_eax | eax | `struct user_regs_struct` |
+
+Registers are read/written with `PTRACE_GETREGSET`/`PTRACE_SETREGSET` and
+`NT_PRSTATUS`. Authentication for raw syscall entry uses the per-ABI
+syscall instruction (`svc #0`, `syscall`, `int $0x80`).
+
+## Memory access
+
+- `process_vm_readv`/`process_vm_writev` for bulk copies, with a
+  `PTRACE_PEEKDATA`/`PTRACE_POKEDATA` fallback.
+- Strings are read page-by-page to avoid faulting across an unmapped page.
+- Translated arguments are written to the tracee's stack mapping below the
+  current stack pointer; the first offset that the kernel accepts is used.
+- `getregs`/`setregs` errors are reported, and `ESRCH` (tracee died) is
+  treated as a normal race.
+
+## Process and thread tracking
+
+- `PTRACE_O_TRACEFORK`/`TRACEVFORK`/`TRACECLONE`: new task IDs are recorded,
+  the child's initial `SIGSTOP` is consumed (not forwarded), and the parent's
+  cwd cache is copied.
+- `PTRACE_O_TRACEEXEC`: pending syscall state is dropped for the exec'ing
+  thread; cwd cache is cleared (cwd is preserved by exec, but the tid may
+  change).
+- Up to 1024 concurrently traced tasks (`XYZ_MAX_TIDS`).
+- Engine exit uses `PTRACE_O_EXITKILL`, so tracees cannot survive a dead
+  supervisor.
+
+## Known limits
+
+See the "Compatibility notes and limits" section of the README. The main
+ones are: fake root identity is not tracked across `setuid`; `/proc` content
+other than `getcwd`/`readlink` is not shadowed; SysV IPC is not brokered;
+the engine ABI must match the rootfs ABI; the seccomp fast path depends on
+the kernel allowing unprivileged seccomp filter installation (otherwise the
+slower ptrace fallback is used).
