@@ -1712,6 +1712,10 @@ static void debug_crash_handler(int sig, siginfo_t *si, void *ucp)
 	dbg_hex_line("CRASH addr=", (unsigned long)si->si_addr, pc, sp);
 	dbg_hex_line("CRASH lr=", lr, (unsigned long)sig,
 		      (unsigned long)si->si_code);
+	dbg_hex_line("CRASH pid=",
+		      (unsigned long)xyz_raw_syscall(SYS_getpid, 0, 0,
+						      0, 0, 0, 0),
+		      0, 0);
 	unsigned long fault = (unsigned long)si->si_addr;
 	long fd = xyz_raw_syscall(SYS_openat, AT_FDCWD,
 				   (long)"/proc/self/maps",
@@ -1910,7 +1914,8 @@ static int systrap_handle(void *ucp)
 	 * value 0), so the vfork parent is never left sleeping on an exec
 	 * that we perform in-process. */
 	int nr = (int)xyz_regs_nr(&regs);
-	XYZ_DBG("systrap enter nr=%d pid=%d", nr, (int)tid);
+	XYZ_DBG("systrap enter nr=%d pc=%lx", nr,
+		 (unsigned long)XYZ_SC_PC(&regs));
 	if (nr == SYS_clone) {
 		unsigned long flags = xyz_regs_arg(&regs, 0);
 		if (flags & CLONE_VFORK) {
