@@ -156,6 +156,8 @@ static unsigned long g_st_argv[1024];
 static unsigned long g_st_envp[1024];
 static sigset_t g_guest_sigmask;
 static int g_have_guest_sigmask;
+static unsigned long g_systrap_jump_entry;
+static unsigned long g_systrap_jump_sp;
 #endif
 
 /* Executable ranges belonging to an outer seccomp sandbox (only used in
@@ -1715,7 +1717,9 @@ static void systrap_fail(const char *cmd, int err)
 }
 
 static long systrap_handle_exec(pid_t tid, struct tid_state *st,
-				 const struct xyz_regs *regs)
+				 const struct xyz_regs *regs,
+				 unsigned long *entry_out,
+				 unsigned long *sp_out, int *do_jump)
 {
 	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
 	if (!info || st->npaths < 1 || !st->block)
@@ -1755,9 +1759,13 @@ static long systrap_handle_exec(pid_t tid, struct tid_state *st,
 	if (envc < 1024)
 		g_st_envp[envc] = 0;
 
-	return xyz_loader_exec(host_path, guest_path,
-				(char *const *)g_st_argv,
-				(char *const *)g_st_envp);
+	int rc2 = xyz_loader_prepare(host_path, guest_path,
+				       (char *const *)g_st_argv,
+				       (char *const *)g_st_envp,
+				       entry_out, sp_out);
+	if (rc2 == 0)
+		*do_jump = 1;
+	return rc2;
 }
 
 void xyz_systrap_restore_mask(void)
@@ -1804,7 +1812,7 @@ static void systrap_raw_dbg(const char *tag, long a, long b)
 	xyz_raw_syscall(SYS_write, 2, (long)buf, (long)p, 0, 0, 0);
 }
 
-static void systrap_handle(void *ucp)
+static int systrap_handle(void *ucp)
 {
 	struct xyz_regs regs;
 	xyz_uc_get_regs(ucp, &regs);
@@ -1835,7 +1843,7 @@ static void systrap_handle(void *ucp)
 				(long)xyz_regs_arg(&regs, 3),
 				(long)xyz_regs_arg(&regs, 4), 0);
 			xyz_uc_set_ret(ucp, r);
-			return;
+			return 0;
 		}
 	}
 #ifdef SYS_vfork
@@ -1843,32 +1851,40 @@ static void systrap_handle(void *ucp)
 		long r = xyz_raw_syscall((long)SYS_clone, SIGCHLD,
 					  0, 0, 0, 0, 0);
 		xyz_uc_set_ret(ucp, r);
-		return;
+		return 0;
 	}
 #endif
 
 	int handled = prepare_syscall(tid, st, &regs);
 	if (!handled) {
 		xyz_uc_set_ret(ucp, -ENOSYS);
-		return;
+		return 0;
 	}
 	if (st->force_error) {
 		long ret = finish_result(tid, st, st->force_error);
 		clear_pending(st);
 		xyz_uc_set_ret(ucp, ret);
-		return;
+		return 0;
 	}
 	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
 	if (info && info->is_exec) {
-		long ret = systrap_handle_exec(tid, st, &regs);
+		unsigned long entry = 0, sp = 0;
+		int do_jump = 0;
+		long ret = systrap_handle_exec(tid, st, &regs,
+						&entry, &sp, &do_jump);
 		clear_pending(st);
+		if (do_jump) {
+			g_systrap_jump_entry = entry;
+			g_systrap_jump_sp = sp;
+			return 1;
+		}
 		xyz_uc_set_ret(ucp, ret);
-		return;
+		return 0;
 	}
 	if (st->synth_ret) {
 		clear_pending(st);
 		xyz_uc_set_ret(ucp, st->synth_value);
-		return;
+		return 0;
 	}
 	if (info && (st->sc_id == XYZ_SC_readlink ||
 		      st->sc_id == XYZ_SC_readlinkat) &&
@@ -1893,11 +1909,11 @@ static void systrap_handle(void *ucp)
 						      len) < 0) {
 				clear_pending(st);
 				xyz_uc_set_ret(ucp, -EFAULT);
-				return;
+				return 0;
 			}
 			clear_pending(st);
 			xyz_uc_set_ret(ucp, (long)len);
-			return;
+			return 0;
 		}
 	}
 	long a[6];
@@ -1916,6 +1932,7 @@ static void systrap_handle(void *ucp)
 	long ret = finish_result(tid, st, raw);
 	clear_pending(st);
 	xyz_uc_set_ret(ucp, ret);
+	return 0;
 }
 
 static void __attribute__((no_stack_protector))
@@ -1934,8 +1951,15 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		__asm__ __volatile__("" ::: "memory");
 	}
 	g_systrap_lock_owner = me;
-	systrap_handle(ucp);
+	int do_jump = systrap_handle(ucp);
+	unsigned long jump_entry = g_systrap_jump_entry;
+	unsigned long jump_sp = g_systrap_jump_sp;
 	__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
+	if (do_jump) {
+		xyz_systrap_restore_mask();
+		xyz_tls_set(guest_tls);
+		xyz_jump_to_guest(jump_entry, jump_sp);
+	}
 	xyz_tls_set(guest_tls);
 }
 

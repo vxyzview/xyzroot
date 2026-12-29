@@ -713,7 +713,6 @@ int xyz_loader_exec(const char *host_path, const char *guest_path,
 				     &entry, &sp);
 	if (rc < 0)
 		return rc;
-	xyz_systrap_restore_mask();
 	xyz_jump_to_guest(entry, sp);
 }
 
