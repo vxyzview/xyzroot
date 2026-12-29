@@ -24,6 +24,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Same-file static execs reuse read-only code pages, cache parsed ELF metadata, reset writable segments with `madvise(MADV_DONTNEED)` and reuse two guest stacks; x86_64 uses FSGSBASE TLS switching when available.
 - Filter fast-allows common non-intercepted syscalls.
 - Systrap caches the process token at setup and skips the 64-bit ptrace-seccomp stat/readlink synthesis checks in systrap mode, removing one raw syscall per intercepted syscall.
+- Seccomp hot intercepted syscalls are matched before the generic table scan, and executable-IP ranges within one 4GB window use a shorter BPF check.
 - Fixed overlapping `memcpy` in path resolution, loader error handling, aarch64 syscall-skip handling, Android bionic-linker SIGSYS detection, and SELinux-safe executable segment mapping.
 
 ### Known limitations
