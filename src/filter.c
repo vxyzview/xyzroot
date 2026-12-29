@@ -108,7 +108,7 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 			n += 4;
 			continue;
 #else
-			if (n + 11 > max)
+			if (n + 6 > max)
 				return -1;
 			unsigned int sh = (unsigned int)(start >> 32);
 			unsigned int sl = (unsigned int)(start & 0xffffffffUL);
@@ -116,6 +116,26 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 			unsigned int el = (unsigned int)(end & 0xffffffffUL);
 			int base = n;
 			int idx;
+			/* Most mappings fit in one 4GB window; the high
+			 * word only needs one equality check then. */
+			if (sh == eh) {
+				prog[base + 0] = (struct sock_filter)BPF_STMT(
+					BPF_LD | BPF_W | BPF_ABS, 12);
+				prog[base + 1] = (struct sock_filter)BPF_JUMP(
+					BPF_JMP | BPF_JEQ | BPF_K, sh, 0, 4);
+				prog[base + 2] = (struct sock_filter)BPF_STMT(
+					BPF_LD | BPF_W | BPF_ABS, 8);
+				prog[base + 3] = (struct sock_filter)BPF_JUMP(
+					BPF_JMP | BPF_JGE | BPF_K, sl, 0, 2);
+				prog[base + 4] = (struct sock_filter)BPF_JUMP(
+					BPF_JMP | BPF_JGE | BPF_K, el, 1, 0);
+				prog[base + 5] = (struct sock_filter)BPF_STMT(
+					BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+				n += 6;
+				continue;
+			}
+			if (n + 11 > max)
+				return -1;
 			/* ip >= start */
 			idx = base + 0;
 			prog[idx] = (struct sock_filter)BPF_STMT(
@@ -275,6 +295,57 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 	}
 
 	/*
+	 * The most common intercepted syscalls skip the generic table scan.
+	 * They still come after fast_allow so read/write/close keep their
+	 * shortest BPF path.
+	 */
+	int seen[XYZ_SC_COUNT];
+	int nseen = 0;
+	{
+		static const enum xyz_sc_id hot_ids[] = {
+			XYZ_SC_openat, XYZ_SC_openat2,
+			XYZ_SC_newfstatat, XYZ_SC_stat, XYZ_SC_lstat,
+			XYZ_SC_fstat, XYZ_SC_stat64, XYZ_SC_lstat64,
+			XYZ_SC_fstat64, XYZ_SC_statx,
+			XYZ_SC_readlinkat, XYZ_SC_readlink,
+			XYZ_SC_execve, XYZ_SC_execveat,
+			XYZ_SC_access, XYZ_SC_faccessat, XYZ_SC_faccessat2,
+			XYZ_SC_getcwd, XYZ_SC_chdir,
+		};
+		unsigned int hot_action = use_trap ? SECCOMP_RET_TRAP :
+						      SECCOMP_RET_TRACE;
+		for (size_t hi = 0; hi < sizeof(hot_ids) /
+					   sizeof(hot_ids[0]); hi++) {
+			enum xyz_sc_id id = hot_ids[hi];
+			int nr = xyz_sc_to_nr(id);
+			if (nr < 0)
+				continue;
+			int dup = 0;
+			for (int j = 0; j < nseen; j++) {
+				if (seen[j] == nr) {
+					dup = 1;
+					break;
+				}
+			}
+			if (dup)
+				continue;
+			if (n + 2 > max)
+				return -1;
+			const struct xyz_sc_info *info = xyz_sc_info(id);
+			unsigned int action = hot_action;
+			if (info && (info->fake_skip ||
+				      info->post == XYZ_POST_RET0))
+				action = SECCOMP_RET_ERRNO;
+			seen[nseen++] = nr;
+			prog[n++] = (struct sock_filter)BPF_JUMP(
+				BPF_JMP | BPF_JEQ | BPF_K,
+				(unsigned int)nr, 0, 1);
+			prog[n++] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, action);
+		}
+	}
+
+	/*
 	 * vfork()/posix_spawn() use clone(CLONE_VM|CLONE_VFORK,...).  In
 	 * in-process mode an exec must not leave the vfork parent sleeping
 	 * forever (we do not call the kernel's execve), so trap only the
@@ -310,8 +381,6 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 #endif
 	}
 
-	int seen[XYZ_SC_COUNT];
-	int nseen = 0;
 	for (int id = 0; id < XYZ_SC_COUNT; id++) {
 		int nr = xyz_sc_to_nr((enum xyz_sc_id)id);
 		if (nr < 0)
