@@ -501,12 +501,14 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 			p++;
 		if (strlen(p) >= sizeof(todo))
 			return -ENAMETOOLONG;
-		copy_string(todo, sizeof(todo), p);
+		if (copy_string(todo, sizeof(todo), p) < 0)
+			return -ENAMETOOLONG;
 	} else {
 		xyz_normalize_guest(cwd_guest, canon, sizeof(canon));
 		if (strlen(path) >= sizeof(todo))
 			return -ENAMETOOLONG;
-		copy_string(todo, sizeof(todo), path);
+		if (copy_string(todo, sizeof(todo), path) < 0)
+			return -ENAMETOOLONG;
 	}
 
 	trailing_slash = strlen(path) > 1 && path[strlen(path) - 1] == '/';

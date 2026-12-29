@@ -606,7 +606,6 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	int has_interp_path = 0;
 	int new_is_exec = 0;
 	struct parsed_elf pe;
-	memset(&pe, 0, sizeof(pe));
 	int fd = -1;
 
 	if (reuse) {
@@ -699,7 +698,6 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 		g_img_valid = 0;
 		int mr = map_elf(fd, &pe, &main_elf);
 		close(fd);
-		fd = -1;
 		if (mr < 0)
 			return mr;
 		g_cached_elf = pe;
