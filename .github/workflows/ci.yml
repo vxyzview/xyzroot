@@ -54,7 +54,7 @@ jobs:
           set -o pipefail
           mkdir -p bench
           TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
-            tests/bench.sh "$PWD/build/host/xyzroot" 10 | tee bench/host-x86_64.txt
+            tests/bench.sh "$PWD/build/host/xyzroot" 20 | tee bench/host-x86_64.txt
 
       - name: Publish benchmark summary
         if: always()
@@ -185,7 +185,7 @@ jobs:
           set -o pipefail
           mkdir -p bench
           TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
-            tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 10 | tee bench/android-x86_64.txt
+            tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 20 | tee bench/android-x86_64.txt
 
       - name: Publish benchmark summary
         if: always()

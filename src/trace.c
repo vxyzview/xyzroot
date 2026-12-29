@@ -81,8 +81,10 @@ struct tid_state {
 	unsigned long post_addr3;
 	size_t post_size;
 
+	unsigned char block_inline[512];
 	unsigned char *block;
 	size_t block_len;
+	int block_heap;
 	size_t path_off[2];
 	int path_arg[2];
 	int npaths;
@@ -169,11 +171,27 @@ static struct tid_state *state_get(pid_t tid)
 	return NULL;
 }
 
-static void clear_pending(struct tid_state *st)
+static void release_block(struct tid_state *st)
 {
-	free(st->block);
+	if (st->block_heap && st->block)
+		free(st->block);
 	st->block = NULL;
 	st->block_len = 0;
+	st->block_heap = 0;
+}
+
+static unsigned char *alloc_block(struct tid_state *st, size_t len)
+{
+	if (len <= sizeof(st->block_inline)) {
+		memset(st->block_inline, 0, len);
+		return st->block_inline;
+	}
+	return calloc(1, len ? len : 1);
+}
+
+static void clear_pending(struct tid_state *st)
+{
+	release_block(st);
 	free(st->argv_slots);
 	st->argv_slots = NULL;
 	st->n_argv_slots = 0;
@@ -198,8 +216,7 @@ static void state_free(struct tid_state *t)
 {
 	if (!t)
 		return;
-	free(t->block);
-	t->block = NULL;
+	release_block(t);
 	free(t->argv_slots);
 	t->argv_slots = NULL;
 	t->active = 0;
@@ -391,7 +408,7 @@ static int attach_path_block(struct tid_state *st,
 	size_t total = 0;
 	for (int i = 0; i < npaths; i++)
 		total += strlen(host_paths[i]) + 1;
-	unsigned char *block = calloc(1, total ? total : 1);
+	unsigned char *block = alloc_block(st, total ? total : 1);
 	if (!block)
 		return -ENOMEM;
 	size_t off = 0;
@@ -402,9 +419,10 @@ static int attach_path_block(struct tid_state *st,
 		memcpy(block + off, host_paths[i], n);
 		off += n;
 	}
-	free(st->block);
+	release_block(st);
 	st->block = block;
 	st->block_len = total;
+	st->block_heap = (block != st->block_inline);
 	st->npaths = npaths;
 	return 0;
 }
@@ -462,9 +480,10 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 	if (!argv_addr)
 		return -EFAULT;
 	const int cap = 1024;
-	unsigned long *argv = malloc(sizeof(*argv) * (size_t)cap);
-	if (!argv)
-		return -ENOMEM;
+	/* Single-threaded tracer; prepare_exec_block consumes the result
+	 * before another event is handled, so a static buffer avoids
+	 * malloc/free on every exec. */
+	static unsigned long argv[1024];
 	long page_size = sysconf(_SC_PAGESIZE);
 	if (page_size <= 0)
 		page_size = 4096;
@@ -483,10 +502,8 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 			batch = (size_t)(cap - argc);
 		unsigned long tmp[64];
 		if (xyz_mem_read(tid, addr, tmp,
-				  batch * sizeof(unsigned long)) < 0) {
-			free(argv);
+				  batch * sizeof(unsigned long)) < 0)
 			return -EFAULT;
-		}
 		for (size_t i = 0; i < batch; i++) {
 			argv[argc] = tmp[i];
 			if (tmp[i] == 0) {
@@ -499,7 +516,6 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 				break;
 		}
 	}
-	free(argv);
 	return -E2BIG;
 }
 
@@ -585,7 +601,6 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 	struct xyz_resolved ires;
 	int ir = xyz_resolve(interp_cwd, interp, 1, &ires);
 	if (ir < 0) {
-		free(orig_argv);
 		return 0;
 	}
 
@@ -621,12 +636,12 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 	size_t max_ptrs = (size_t)orig_argc + 8;
 	size_t block_len = aligned +
 			    (max_ptrs + 1) * sizeof(unsigned long);
-	unsigned char *block = calloc(1, block_len);
+	unsigned char *block = alloc_block(st, block_len);
 	struct argv_slot *slots = calloc(max_ptrs + 1, sizeof(*slots));
 	if (!block || !slots) {
-		free(block);
+		if (block && block != st->block_inline)
+			free(block);
 		free(slots);
-		free(orig_argv);
 		return -ENOMEM;
 	}
 
@@ -683,12 +698,12 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 	slots[n].is_block = 0;
 	slots[n].abs = 0;
 	n++;
-	free(orig_argv);
 
-	free(st->block);
+	release_block(st);
 	free(st->argv_slots);
 	st->block = block;
 	st->block_len = block_len;
+	st->block_heap = (block != st->block_inline);
 	st->npaths = 1;
 	st->path_off[0] = str_off[host_idx];
 	st->path_arg[0] = info->path_arg[0];
@@ -1115,9 +1130,7 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 	}
 
 	if (st->force_error) {
-		free(st->block);
-		st->block = NULL;
-		st->block_len = 0;
+		release_block(st);
 		st->has_argv = 0;
 	}
 
