@@ -184,6 +184,22 @@ jobs:
           ld.lld --version
           uname -m
 
+      - name: Check AArch32 execution support
+        id: aarch32
+        run: |
+          mkdir -p build/arm32
+          CROSS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf"
+          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
+          printf 'int main(void){return 0;}\n' > /tmp/a32probe.c
+          lscpu | grep -E 'Architecture|Model name' || true
+          if clang $CROSS $FLAGS -o build/arm32/probe /tmp/a32probe.c && build/arm32/probe; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+            file build/arm32/probe
+          else
+            echo "supported=false" >> "$GITHUB_OUTPUT"
+            echo "AArch32 static binaries do not execute on this runner"
+          fi
+
       - name: Build arm32 engine, unit tests and freestanding guest
         run: |
           mkdir -p build/arm32
@@ -199,11 +215,13 @@ jobs:
             -o build/arm32/guesttest tests/emulator/guesttest_raw.c
 
       - name: ARM32 unit tests
+        if: steps.aarch32.outputs.supported == 'true'
         run: |
           build/arm32/test_filter
           build/arm32/test_path
 
       - name: Run arm32 engine with freestanding arm32 guest
+        if: steps.aarch32.outputs.supported == 'true'
         run: |
           ROOT="$PWD/build/arm-rootfs"
           BIND="$PWD/build/arm-bind"
@@ -226,6 +244,7 @@ jobs:
           XYZROOT_NO_SECCOMP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
 
       - name: Download armhf static busybox
+        if: steps.aarch32.outputs.supported == 'true'
         run: |
           curl -fsSL -o /tmp/busybox-armhf.deb http://ports.ubuntu.com/ubuntu-ports/pool/main/b/busybox/busybox-static_1.37.0-7ubuntu1_armhf.deb
           dpkg-deb -x /tmp/busybox-armhf.deb /tmp/bb-armhf
@@ -235,6 +254,7 @@ jobs:
           echo "$bb" > /tmp/armhf-busybox
 
       - name: Benchmark arm32 (native, chroot, proot, xyzroot)
+        if: steps.aarch32.outputs.supported == 'true'
         run: |
           set -o pipefail
           mkdir -p bench
@@ -243,8 +263,12 @@ jobs:
             BENCH_CFLAGS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf -marm -fuse-ld=lld" \
             tests/bench.sh "$PWD/build/arm32/xyzroot" 20 | tee bench/host-arm32.txt
 
+      - name: Report AArch32 not supported
+        if: steps.aarch32.outputs.supported != 'true'
+        run: echo "::notice::This arm64 runner does not support AArch32 static glibc execution; skipping ARM32 runtime tests and benchmark."
+
       - name: Publish arm32 benchmark summary
-        if: always()
+        if: always() && steps.aarch32.outputs.supported == 'true'
         run: |
           {
             echo "### Host arm32 benchmark"
