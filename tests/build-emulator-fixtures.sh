@@ -19,6 +19,13 @@ mkdir -p "$out"
 	-Wl,-z,noexecstack \
 	-o "$out/guesttest-x86_64" "$here/tests/emulator/guesttest_raw.c"
 
+# Same freestanding guest for 32-bit x86 Android emulators.
+"$bin/i686-linux-android26-clang" -nostdlib -static -fno-pie \
+	-fno-stack-protector -fno-builtin -ffreestanding -O2 \
+	-Wall -Wextra -Werror -Wl,-no-pie -Wl,--build-id=none \
+	-Wl,-z,noexecstack \
+	-o "$out/guesttest-x86" "$here/tests/emulator/guesttest_raw.c"
+
 # Static bionic guests for running the bionic i386 engine on the Linux runner.
 "$bin/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
 	-o "$out/guesttest-x86-static" "$here/tests/emulator/guesttest.c"

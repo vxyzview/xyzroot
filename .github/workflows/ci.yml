@@ -179,6 +179,9 @@ jobs:
       - name: Build Android dynamic engine (all ABIs)
         run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
+      - name: Build Android debug engine (-O0 -g, all ABIs)
+        run: ANDROID_OPT='-O0 -g' ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android-debug/jniLibs
+
       - name: Build Android static engine (all ABIs, for Linux-host CI tests)
         run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android-static/jniLibs
 
@@ -305,12 +308,31 @@ jobs:
           XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
 
   android-emulator:
-    name: Android ${{ matrix.api-level }} emulator test (x86_64)
+    name: Android ${{ matrix.api-level }} emulator test (${{ matrix.arch }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        api-level: [26, 30]
+        include:
+          - { api-level: 21, arch: x86_64 }
+          - { api-level: 22, arch: x86_64 }
+          - { api-level: 23, arch: x86_64 }
+          - { api-level: 24, arch: x86_64 }
+          - { api-level: 25, arch: x86_64 }
+          - { api-level: 26, arch: x86_64 }
+          - { api-level: 27, arch: x86_64 }
+          - { api-level: 28, arch: x86_64 }
+          - { api-level: 29, arch: x86_64 }
+          - { api-level: 30, arch: x86_64 }
+          - { api-level: 31, arch: x86_64 }
+          - { api-level: 32, arch: x86_64 }
+          - { api-level: 33, arch: x86_64 }
+          - { api-level: 34, arch: x86_64 }
+          - { api-level: 35, arch: x86_64 }
+          - { api-level: 36, arch: x86_64 }
+          - { api-level: 21, arch: x86 }
+          - { api-level: 26, arch: x86 }
+          - { api-level: 29, arch: x86 }
     steps:
       - name: Configure git
         run: git config --global init.defaultBranch main
@@ -340,9 +362,9 @@ jobs:
         with:
           api-level: ${{ matrix.api-level }}
           target: default
-          arch: x86_64
+          arch: ${{ matrix.arch }}
           profile: pixel
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot -gpu swiftshader_indirect
           script: |
-            bash tests/emulator-run.sh
+            ANDROID_ABI=${{ matrix.arch }} bash tests/emulator-run.sh

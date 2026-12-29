@@ -29,6 +29,7 @@ out=${2:?the output directory}
 here=$(cd "$(dirname "$0")" && pwd)
 api=${ANDROID_API:-26}
 static=${XYZROOT_STATIC:-0}
+opt=${ANDROID_OPT:--O3}
 
 toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 readelf=""
@@ -60,7 +61,7 @@ build_abi() {
 	[ "$static" = "1" ] && mode="static"
 	echo "  [$abi] ($mode) -> $target"
 
-	local flags=(-O3 -std=gnu23 -Wall -Wextra -Werror
+	local flags=($opt -std=gnu23 -Wall -Wextra -Werror
 		-fno-strict-aliasing -fno-omit-frame-pointer
 		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s)
 	if [ "$static" = "1" ]; then

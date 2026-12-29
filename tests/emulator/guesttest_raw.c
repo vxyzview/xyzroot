@@ -15,10 +15,32 @@ typedef unsigned long u64;
 typedef unsigned int u32;
 typedef long s64;
 
+#if defined(__i386__)
+#define SYS_read 3
+#define SYS_write 4
+#define SYS_close 6
+#define SYS_execve 11
+#define SYS_chdir 12
+#define SYS_pipe 42
+#define SYS_dup2 63
+#define SYS_wait4 114
+#define SYS_clone 120
+#define SYS_getcwd 183
+#define SYS_getuid 199
+#define SYS_getgid 200
+#define SYS_geteuid 201
+#define SYS_getegid 202
+#define SYS_exit_group 252
+#define SYS_openat 295
+#define SYS_fchownat 298
+#define SYS_newfstatat 300
+#define SYS_readlinkat 305
+#else
 #define SYS_read 0
 #define SYS_write 1
 #define SYS_close 3
 #define SYS_pipe 22
+#define SYS_dup2 33
 #define SYS_clone 56
 #define SYS_wait4 61
 #define SYS_getcwd 79
@@ -32,6 +54,8 @@ typedef long s64;
 #define SYS_exit_group 231
 #define SYS_openat 257
 #define SYS_fchownat 260
+#define SYS_execve 59
+#endif
 
 #define AT_FDCWD (-100)
 #define O_RDONLY 0
@@ -46,6 +70,16 @@ static int g_pipe[2];
 static inline s64 sc6(s64 nr, s64 a0, s64 a1, s64 a2, s64 a3, s64 a4,
 		       s64 a5)
 {
+#if defined(__i386__)
+	s64 ret;
+	(void)a5;
+	__asm__ volatile("int $0x80"
+			 : "=a"(ret)
+			 : "a"(nr), "b"(a0), "c"(a1), "d"(a2),
+			   "S"(a3), "D"(a4)
+			 : "memory");
+	return ret;
+#else
 	register s64 r10 __asm__("r10") = a3;
 	register s64 r8 __asm__("r8") = a4;
 	register s64 r9 __asm__("r9") = a5;
@@ -56,6 +90,7 @@ static inline s64 sc6(s64 nr, s64 a0, s64 a1, s64 a2, s64 a3, s64 a4,
 			   "r"(r10), "r"(r8), "r"(r9)
 			 : "rcx", "r11", "memory");
 	return ret;
+#endif
 }
 
 static inline s64 sys0(s64 nr)
@@ -150,9 +185,18 @@ static int read_file(const char *path, char *buf, s64 cap)
 
 __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 {
-	(void)argc;
-	(void)argv;
-	(void)envp;
+	if (argc > 1 && argv[1][0] == 'c' && argv[1][1] == 'h' &&
+	    argv[1][2] == 'i' && argv[1][3] == 'l' && argv[1][4] == 'd' &&
+	    argv[1][5] == '\0') {
+		puts_raw("child argv0=");
+		puts_raw(argv[0]);
+		puts_raw(" arg=");
+		puts_raw(argv[1]);
+		puts_raw("\n");
+		sys1(SYS_exit_group, 42);
+		for (;;) {
+		}
+	}
 	char buf[512];
 	char cwd[512];
 	unsigned char st[160];
@@ -175,8 +219,13 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	s64 sr = sc6(SYS_newfstatat, AT_FDCWD, (s64)"/etc/hostname",
 		      (s64)st, 0, 0, 0);
 	u32 suid, sgid;
+#if defined(__i386__)
+	memcpy(&suid, st + 24, 4);
+	memcpy(&sgid, st + 28, 4);
+#else
 	memcpy(&suid, st + 28, 4);
 	memcpy(&sgid, st + 32, 4);
+#endif
 	mark("stat reports uid/gid 0", sr == 0 && suid == 0 && sgid == 0);
 
 	n = read_file("/linkabs", buf, sizeof(buf));
@@ -220,6 +269,12 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	mark("bind mount is readable",
 	     n > 0 && memcmp(buf, "bind-data\n", 11) == 0);
 
+	n = read_file("/mntro/f", buf, sizeof(buf));
+	mark("read-only bind mount is readable",
+	     n > 0 && memcmp(buf, "bind-ro\n", 8) == 0);
+	mark("read-only bind mount rejects writes",
+	     openat_raw("/mntro/f", O_WRONLY, 0) < 0);
+
 	mark("chown is faked as root",
 	     sc6(SYS_fchownat, AT_FDCWD, (s64)"/tmp/w", 123, 456, 0, 0) == 0);
 
@@ -229,19 +284,28 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	if (pipe_ok) {
 		s64 pid = sc6(SYS_clone, SIGCHLD, 0, 0, 0, 0, 0);
 		if (pid == 0) {
-			sys3(SYS_write, g_pipe[1], (s64)"child\n", 6);
-			sys1(SYS_exit_group, 42);
+			sys2(SYS_dup2, g_pipe[1], 1);
+			sys1(SYS_close, g_pipe[0]);
+			sys1(SYS_close, g_pipe[1]);
+			char *cargv[3];
+			cargv[0] = "child";
+			cargv[1] = "child";
+			cargv[2] = 0;
+			sc6(SYS_execve, (s64)"/bin/guesttest",
+			    (s64)cargv, (s64)envp, 0, 0, 0);
+			puts_raw("execfail\n");
+			sys1(SYS_exit_group, 127);
 			for (;;) {
 			}
 		}
 		sys1(SYS_close, g_pipe[1]);
-		char pbuf[16];
+		char pbuf[64];
 		s64 rn = sys3(SYS_read, g_pipe[0], (s64)pbuf, sizeof(pbuf));
 		int status = 0;
 		s64 wr = sc6(SYS_wait4, pid, (s64)&status, 0, 0, 0, 0);
-		mark("fork+pipe output",
-		     rn == 6 && memcmp(pbuf, "child\n", 6) == 0);
-		mark("fork child exit status",
+		mark("fork+exec child output",
+		     rn > 0 && memcmp(pbuf, "child argv0=child arg=child\n", 27) == 0);
+		mark("fork+exec child exit status",
 		     wr == pid && (status & 0x7f) == 0 &&
 		     ((status >> 8) & 0xff) == 42);
 	} else {
@@ -259,6 +323,25 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 
 __attribute__((naked, noreturn)) void _start(void)
 {
+#if defined(__i386__)
+	__asm__ volatile(
+		"xor %%ebp, %%ebp\n"
+		"mov (%%esp), %%eax\n"
+		"lea 4(%%esp), %%ecx\n"
+		"lea 4(%%esp,%%eax,4), %%edx\n"
+		"and $-16, %%esp\n"
+		"push %%edx\n"
+		"push %%ecx\n"
+		"push %%eax\n"
+		"call guest_main\n"
+		"mov $252, %%eax\n"
+		"xor %%ebx, %%ebx\n"
+		"int $0x80\n"
+		"hlt\n"
+		:
+		:
+		: "memory");
+#else
 	__asm__ volatile(
 		"xor %%rbp, %%rbp\n"
 		"mov (%%rsp), %%rdi\n"
@@ -273,4 +356,5 @@ __attribute__((naked, noreturn)) void _start(void)
 		:
 		:
 		: "memory");
+#endif
 }
