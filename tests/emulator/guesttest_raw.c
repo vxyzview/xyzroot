@@ -304,7 +304,7 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 		int status = 0;
 		s64 wr = sc6(SYS_wait4, pid, (s64)&status, 0, 0, 0, 0);
 		mark("fork+exec child output",
-		     rn > 0 && memcmp(pbuf, "child argv0=child arg=child\n", 27) == 0);
+		     rn > 0 && memcmp(pbuf, "child argv0=child arg=child\n", 28) == 0);
 		mark("fork+exec child exit status",
 		     wr == pid && (status & 0x7f) == 0 &&
 		     ((status >> 8) & 0xff) == 42);

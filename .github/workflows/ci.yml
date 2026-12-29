@@ -312,6 +312,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 10
       matrix:
         include:
           - { api-level: 21, arch: x86_64 }
