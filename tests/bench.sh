@@ -45,6 +45,38 @@ for a in sh cat true; do ln -sf busybox "$ROOT/bin/$a"; done
 printf 'xyzroot-benchmark\n' > "$ROOT/etc/hostname"
 trap 'rm -rf "$WORK"' EXIT
 
+# Find a proot invocation that works on this kernel.  Some proot builds/kernels
+# need PROOT_NO_SECCOMP=1; some very old proot versions fail with -0.
+PROOT_CMD=()
+if [ -n "$PROOT" ]; then
+	for mode in default no-seccomp no-seccomp-no-rootid no-rootid; do
+		case "$mode" in
+		default)
+			candidate=("$PROOT" -0 -r "$ROOT" -w /)
+			;;
+		no-seccomp)
+			candidate=(env PROOT_NO_SECCOMP=1 "$PROOT" -0 -r "$ROOT" -w /)
+			;;
+		no-seccomp-no-rootid)
+			candidate=(env PROOT_NO_SECCOMP=1 "$PROOT" -r "$ROOT" -w /)
+			;;
+		no-rootid)
+			candidate=("$PROOT" -r "$ROOT" -w /)
+			;;
+		esac
+		if "${candidate[@]}" /bin/true >/dev/null 2>&1; then
+			PROOT_CMD=("${candidate[@]}")
+			echo "bench.sh: proot invocation: $mode" >&2
+			break
+		fi
+	done
+	if [ ${#PROOT_CMD[@]} -eq 0 ]; then
+		echo "bench.sh: proot failed all probe invocations; skipping proot" >&2
+		"$PROOT" -0 -r "$ROOT" -w / /bin/true 2>&1 | sed 's/^/bench.sh: proot: /' >&2 || true
+		PROOT=""
+	fi
+fi
+
 time_ms() { # command...
 	local t0 t1 rc
 	t0=$(date +%s%N)
@@ -95,7 +127,7 @@ run_engine() { # engine workload
 		return
 		;;
 	chroot) cmd=("${CHROOT_PREFIX[@]}" chroot "$ROOT") ;;
-	proot) cmd=("$PROOT" -0 -r "$ROOT" -w /) ;;
+	proot) cmd=("${PROOT_CMD[@]}") ;;
 	tawcroot) cmd=("$TAWCROOT" -r "$ROOT" --) ;;
 	xyzroot) cmd=("$ENGINE" -r "$ROOT" --) ;;
 	xyzroot_ptrace) cmd=(env XYZROOT_NO_SECCOMP=1 "$ENGINE" -r "$ROOT" --) ;;
@@ -111,7 +143,7 @@ run_engine() { # engine workload
 
 engines=(native)
 [ "$CHROOT_OK" = 1 ] && engines+=(chroot)
-[ -n "$PROOT" ] && engines+=(proot)
+[ -n "$PROOT" ] && [ ${#PROOT_CMD[@]} -gt 0 ] && engines+=(proot)
 [ -n "$TAWCROOT" ] && engines+=(tawcroot)
 engines+=(xyzroot xyzroot_ptrace)
 

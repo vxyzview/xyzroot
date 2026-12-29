@@ -40,6 +40,7 @@ typedef long s64;
 #define SIGCHLD 17
 
 static int fails;
+static int g_pipe[2];
 
 static inline s64 sc6(s64 nr, s64 a0, s64 a1, s64 a2, s64 a3, s64 a4,
 		       s64 a5)
@@ -216,19 +217,20 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	mark("chown is faked as root",
 	     sc6(SYS_fchownat, AT_FDCWD, (s64)"/tmp/w", 123, 456, 0, 0) == 0);
 
-	/* fork() + pipe + wait4 */
-	long pfd[2];
-	int pipe_ok = sys1(SYS_pipe, (s64)pfd) == 0;
+	/* fork() + pipe + wait4.  The pipe descriptors live in globals so the
+	 * child reads the same memory regardless of stack-pointer details. */
+	int pipe_ok = sys1(SYS_pipe, (s64)g_pipe) == 0;
 	if (pipe_ok) {
 		s64 pid = sc6(SYS_clone, SIGCHLD, 0, 0, 0, 0, 0);
 		if (pid == 0) {
-			sys3(SYS_write, pfd[1], (s64)"child\n", 6);
+			sys3(SYS_write, g_pipe[1], (s64)"child\n", 6);
 			sys1(SYS_exit_group, 42);
 			for (;;) {
 			}
 		}
+		sys1(SYS_close, g_pipe[1]);
 		char pbuf[16];
-		s64 rn = sys3(SYS_read, pfd[0], (s64)pbuf, sizeof(pbuf));
+		s64 rn = sys3(SYS_read, g_pipe[0], (s64)pbuf, sizeof(pbuf));
 		int status = 0;
 		s64 wr = sc6(SYS_wait4, pid, (s64)&status, 0, 0, 0, 0);
 		mark("fork+pipe output",

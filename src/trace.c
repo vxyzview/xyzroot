@@ -107,6 +107,11 @@ struct tid_state {
 
 static struct tid_state g_tids[XYZ_MAX_TIDS];
 static int g_mode = MODE_PTRACE;
+/* Keep the syscall-exit stop for path-only rewrites so argument registers can
+ * be restored.  Enabled by default on 32-bit ABIs (some syscall argument
+ * registers are callee-saved there), off on x86_64/aarch64 unless
+ * XYZROOT_SAFE_REGS is set. */
+static int g_restore_regs = 0;
 static int g_started;
 static int g_nested_notrap[XYZ_SC_COUNT];
 
@@ -904,10 +909,6 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 	}
 
 	int fake = info->fake_skip;
-	st->need_exit = (st->block != NULL) || fake ||
-			 (st->post != XYZ_POST_NONE) ||
-			 st->force_error != 0 ||
-			 st->invalidates || st->invalidates_cwd;
 	if (g_mode != MODE_NESTED) {
 		st->modified = (st->block != NULL) || fake ||
 				st->force_error != 0;
@@ -915,6 +916,20 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 		st->modified = (st->block != NULL) ||
 				(st->force_error && st->force_path_arg >= 0);
 	}
+	/*
+	 * A seccomp-mode path rewrite needs no syscall-exit stop when the
+	 * syscall result is returned unchanged: the tracee can go straight
+	 * back to the guest.  The path argument registers are caller-saved
+	 * on x86_64 and aarch64.  Keep the exit stop (and restore the
+	 * registers) on 32-bit ABIs, with XYZROOT_SAFE_REGS=1, or whenever
+	 * the result must be examined/changed (post-processing, fake
+	 * success, forced error, cache invalidation).
+	 */
+	st->need_exit = fake ||
+			(st->post != XYZ_POST_NONE) ||
+			st->force_error != 0 ||
+			st->invalidates || st->invalidates_cwd ||
+			(g_restore_regs && st->modified);
 	if (info->is_exec)
 		g_started = 1;
 	return 1;
@@ -1101,30 +1116,38 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 		g_mode = MODE_SECCOMP;
 	XYZ_DBG("seccomp event tid=%d nr=%ld", (int)tid, xyz_regs_nr(&regs));
 	int handled = prepare_syscall(tid, st, &regs);
-	XYZ_DBG("seccomp event handled=%d id=%d", handled, (int)st->sc_id);
-	if (handled && st->need_exit) {
-		if (st->modified) {
-			struct xyz_regs mod;
-			int wr = write_block_and_build_regs(tid, st, &mod);
-			if (wr == 0) {
-				int sr = xyz_setregs(tid, &mod);
-				XYZ_DBG("setregs tid=%d rc=%d nr=%ld arg0=%lx", (int)tid, sr, xyz_regs_nr(&mod), xyz_regs_arg(&mod, 0));
+	XYZ_DBG("seccomp event handled=%d id=%d need_exit=%d modified=%d",
+		 handled, (int)st->sc_id, st->need_exit, st->modified);
+	if (!handled) {
+		resume_cont(tid, 0);
+		return;
+	}
+	if (st->modified) {
+		struct xyz_regs mod;
+		int wr = write_block_and_build_regs(tid, st, &mod);
+		if (wr == 0) {
+			int sr = xyz_setregs(tid, &mod);
+			XYZ_DBG("setregs tid=%d rc=%d nr=%ld arg0=%lx",
+				 (int)tid, sr, xyz_regs_nr(&mod),
+				 xyz_regs_arg(&mod, 0));
+			if (xyz_debug && st->path_off[0] < st->block_len) {
 				char rb[128];
-				if (st->path_off[0] < st->block_len &&
-				    xyz_mem_read(tid, xyz_regs_arg(&mod, 0),
+				if (xyz_mem_read(tid, xyz_regs_arg(&mod, 0),
 						  rb, sizeof(rb) - 1) == 0) {
 					rb[sizeof(rb) - 1] = 0;
 					XYZ_DBG("readback arg0='%s'", rb);
 				}
-			} else
-				xyz_log("write translated args(%d): %s",
-					 (int)tid, strerror(-wr));
+			}
+		} else {
+			xyz_log("write translated args(%d): %s",
+				 (int)tid, strerror(-wr));
 		}
+	}
+	if (st->need_exit) {
 		st->in_syscall = 1;
 		resume_syscall(tid, 0);
 	} else {
-		if (handled)
-			clear_pending(st);
+		clear_pending(st);
 		resume_cont(tid, 0);
 	}
 }
@@ -1281,6 +1304,11 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 
 int xyz_trace_main(pid_t child)
 {
+#if !defined(__x86_64__) && !defined(__aarch64__)
+	g_restore_regs = 1;
+#endif
+	if (getenv("XYZROOT_SAFE_REGS"))
+		g_restore_regs = 1;
 	refresh_outer_maps(getpid());
 
 	int st;

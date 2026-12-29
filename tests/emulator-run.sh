@@ -18,9 +18,13 @@ adb shell "cd /data/local/tmp/xyzroot-rootfs && ./bin/guesttest; echo DIRECT_EXI
 
 run_guest() {
 	local prefix="$1"
-	local out
-	out=$(adb shell "cd /data/local/tmp/xyzroot-rootfs && $prefix XYZROOT_DEBUG=1 /data/local/tmp/xyzroot -r /data/local/tmp/xyzroot-rootfs -b /data/local/tmp/xyzroot-bind:/mnt -- /bin/guesttest 2>&1; echo XYZROOT_REMOTE_EXIT=\$?" | tr -d '\r')
+	local out rc
+	set +e
+	out=$(timeout 90 adb shell "cd /data/local/tmp/xyzroot-rootfs && $prefix XYZROOT_DEBUG=1 /data/local/tmp/xyzroot -r /data/local/tmp/xyzroot-rootfs -b /data/local/tmp/xyzroot-bind:/mnt -- /bin/guesttest 2>&1; echo XYZROOT_REMOTE_EXIT=\$?" | tr -d '\r')
+	rc=$?
+	set -e
 	printf '%s\n' "$out"
+	echo "ADB_COMMAND_EXIT=$rc"
 	printf '%s\n' "$out" | grep -q '^GUESTTEST_OK$'
 	printf '%s\n' "$out" | grep -q '^XYZROOT_REMOTE_EXIT=0$'
 }
