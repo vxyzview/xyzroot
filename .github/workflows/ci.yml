@@ -31,7 +31,7 @@ jobs:
           build/host/test_path
 
       - name: Integration tests (seccomp fast path)
-        run: XYZROOT_DEBUG=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
+        run: timeout 120 env XYZROOT_DEBUG=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
       - name: Integration tests (forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"

@@ -1642,6 +1642,7 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 #if defined(__x86_64__) || defined(__aarch64__)
 
 static void systrap_sigsys(int sig, siginfo_t *si, void *ucp);
+static void systrap_raw_dbg(const char *tag, long a, long b);
 
 static int capture_exec_ranges(void)
 {
@@ -1720,7 +1721,7 @@ static long systrap_handle_exec(pid_t tid, struct tid_state *st,
 	if (!info || st->npaths < 1 || !st->block)
 		return -ENOENT;
 	const char *host_path = (const char *)(st->block + st->path_off[0]);
-	XYZ_DBG("systrap exec host=%s", host_path);
+	systrap_raw_dbg("X", (long)tid, (long)st->sc_id);
 	struct stat sb;
 	if (stat(host_path, &sb) != 0)
 		return -errno;
@@ -1769,6 +1770,40 @@ void xyz_systrap_restore_mask(void)
 #endif
 }
 
+static void systrap_raw_dbg(const char *tag, long a, long b)
+{
+	if (!xyz_debug)
+		return;
+	char buf[160];
+	size_t p = 0;
+	buf[p++] = 'x';
+	buf[p++] = 'y';
+	buf[p++] = 'z';
+	buf[p++] = 's';
+	buf[p++] = ' ';
+	while (*tag && p < 20)
+		buf[p++] = *tag++;
+	buf[p++] = ' ';
+	for (int k = 0; k < 2; k++) {
+		long v = k == 0 ? a : b;
+		if (v < 0) {
+			buf[p++] = '-';
+			v = -v;
+		}
+		char tmp[24];
+		int n = 0;
+		do {
+			tmp[n++] = (char)('0' + (v % 10));
+			v /= 10;
+		} while (v && n < (int)sizeof(tmp));
+		while (n > 0)
+			buf[p++] = tmp[--n];
+		buf[p++] = ' ';
+	}
+	buf[p++] = '\n';
+	xyz_raw_syscall(SYS_write, 2, (long)buf, (long)p, 0, 0, 0);
+}
+
 static void systrap_handle(void *ucp)
 {
 	struct xyz_regs regs;
@@ -1787,7 +1822,7 @@ static void systrap_handle(void *ucp)
 	 * value 0), so the vfork parent is never left sleeping on an exec
 	 * that we perform in-process. */
 	int nr = (int)xyz_regs_nr(&regs);
-	XYZ_DBG("systrap pid=%d nr=%d", (int)tid, nr);
+	systrap_raw_dbg("H", (long)tid, (long)nr);
 	if (nr == SYS_clone) {
 		unsigned long flags = xyz_regs_arg(&regs, 0);
 		if (flags & CLONE_VFORK) {
