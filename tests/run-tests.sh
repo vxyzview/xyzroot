@@ -286,6 +286,11 @@ expect_eq "stdin/stdout pass through" "from-stdin" "$OUT"
 FOO=bar run_engine -r "$ROOT" -- /bin/sh -c 'echo "$FOO"'
 expect_eq "environment is passed through" "bar" "$OUT"
 
+if [ "${XYZROOT_EXPECT_SYSTRAP:-0}" = "1" ]; then
+	run_engine -r "$ROOT" -b /proc:/proc -- /bin/grep '^TracerPid:' /proc/self/status
+	expect_eq "in-process mode has no ptrace tracer" $'TracerPid:\t0' "$OUT"
+fi
+
 run_engine -r "$ROOT" -- /bin/sh -c 'kill -9 $$'
 expect_eq "signal death reported as 128+sig" 137 "$RC"
 

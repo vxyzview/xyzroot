@@ -30,8 +30,11 @@ jobs:
           build/host/test_filter
           build/host/test_path
 
-      - name: Integration tests (seccomp fast path)
-        run: tests/run-tests.sh "$PWD/build/host/xyzroot"
+      - name: Integration tests (in-process seccomp/SIGSYS systrap, default)
+        run: XYZROOT_EXPECT_SYSTRAP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
+
+      - name: Integration tests (PTRACE_SEIZE seccomp fallback)
+        run: XYZROOT_NO_SYSTRAP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
       - name: Integration tests (forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
@@ -65,13 +68,6 @@ jobs:
             cat bench/host-x86_64.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: bench-host-x86_64
-          path: bench/
-          if-no-files-found: ignore
 
   android-build:
     name: Android build (all four ABIs, API 26)
@@ -107,63 +103,30 @@ jobs:
           done
 
       - name: Build emulator and Linux-host guest fixtures
-        run: |
-          NDK="${{ steps.ndk.outputs.ndk-path }}"
-          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          mkdir -p build/emulator
-          # Freestanding baseline x86_64 guest for the Android emulator: no libc,
-          # no PT_INTERP and no AVX2, so it runs on Android 8.0 kernels where
-          # static bionic (MADV_WIPEONFORK) and x86-64-v3 musl (SIGILL) fail.
-          "$BIN/x86_64-linux-android26-clang" -nostdlib -static -fno-pie \
-            -fno-stack-protector -fno-builtin -ffreestanding -O2 \
-            -Wall -Wextra -Werror -Wl,-no-pie -Wl,--build-id=none \
-            -Wl,-z,noexecstack \
-            -o build/emulator/guesttest-x86_64 tests/emulator/guesttest_raw.c
-          # Static bionic guests for running the bionic i386 engine on the Linux
-          # runner.
-          "$BIN/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
-            -o build/emulator/guesttest-x86-static tests/emulator/guesttest.c
-          "$BIN/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
-            -o build/emulator/child-x86-static tests/emulator/child.c
-          ls -l build/emulator
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: android-jnilibs
-          path: build/android/jniLibs/
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: android-static-jnilibs
-          path: build/android-static/jniLibs/
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: emulator-fixtures
-          path: build/emulator/
+        run: tests/build-emulator-fixtures.sh "${{ steps.ndk.outputs.ndk-path }}" build/emulator
 
   android-x86-64-test:
     name: Android/bionic x86_64 build on Linux kernel (tests + benchmark)
-    needs: android-build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
+      - name: Set up Android NDK r30
+        id: ndk
+        uses: nttld/setup-ndk@v1
         with:
-          name: android-static-jnilibs
-          path: build/android/jniLibs
+          ndk-version: r30
 
-      - name: Restore executable bits on downloaded engine
-        run: chmod +x build/android/jniLibs/*/libxyzroot.so
+      - name: Build Android static engine (all ABIs, for Linux-host tests)
+        run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
       - name: Install test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y busybox-static proot
 
-      - name: Integration tests (bionic x86_64, seccomp fast path)
-        run: tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
+      - name: Integration tests (bionic x86_64, in-process systrap)
+        run: XYZROOT_EXPECT_SYSTRAP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
 
       - name: Integration tests (bionic x86_64, forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
@@ -197,30 +160,23 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: bench-android-x86-64
-          path: bench/
-          if-no-files-found: ignore
-
   android-x86-32bit-smoke:
     name: Android/bionic i386 build smoke test on x86_64 kernel
-    needs: android-build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: android-static-jnilibs
-          path: build/android/jniLibs
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
+      - name: Set up Android NDK r30
+        id: ndk
+        uses: nttld/setup-ndk@v1
         with:
-          name: emulator-fixtures
-          path: build/emulator
+          ndk-version: r30
 
-      - name: Restore executable bits on downloaded artifacts
-        run: chmod +x build/android/jniLibs/*/libxyzroot.so build/emulator/*
+      - name: Build Android static engine (all ABIs, for Linux-host tests)
+        run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
+
+      - name: Build emulator and Linux-host guest fixtures
+        run: tests/build-emulator-fixtures.sh "${{ steps.ndk.outputs.ndk-path }}" build/emulator
 
       - name: Run i386 bionic engine with i386 static guesttest
         run: |
@@ -243,7 +199,6 @@ jobs:
 
   android-emulator:
     name: Android ${{ matrix.api-level }} emulator test (x86_64)
-    needs: android-build
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -252,18 +207,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
+      - name: Set up Android NDK r30
+        id: ndk
+        uses: nttld/setup-ndk@v1
         with:
-          name: android-jnilibs
-          path: build/android/jniLibs
+          ndk-version: r30
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: emulator-fixtures
-          path: build/emulator
+      - name: Build Android dynamic engine (all ABIs)
+        run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
-      - name: Restore executable bits on downloaded artifacts
-        run: chmod +x build/android/jniLibs/*/libxyzroot.so build/emulator/*
+      - name: Build emulator guest fixture
+        run: tests/build-emulator-fixtures.sh "${{ steps.ndk.outputs.ndk-path }}" build/emulator
 
       - name: Enable KVM
         run: |
