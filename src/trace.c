@@ -1710,7 +1710,68 @@ static void debug_crash_handler(int sig, siginfo_t *si, void *ucp)
 	unsigned long pc = 0, sp = 0, lr = 0;
 #endif
 	dbg_hex_line("CRASH addr=", (unsigned long)si->si_addr, pc, sp);
-	dbg_hex_line("CRASH lr=", lr, (unsigned long)sig, 0);
+	dbg_hex_line("CRASH lr=", lr, (unsigned long)sig,
+		      (unsigned long)si->si_code);
+	unsigned long fault = (unsigned long)si->si_addr;
+	long fd = xyz_raw_syscall(SYS_openat, AT_FDCWD,
+				   (long)"/proc/self/maps",
+				   O_RDONLY, 0, 0, 0);
+	if (fd >= 0) {
+		char mbuf[4096];
+		long n = xyz_raw_syscall(SYS_read, fd, (long)mbuf,
+					  sizeof(mbuf) - 1, 0, 0, 0);
+		if (n > 0) {
+			mbuf[n] = '\0';
+			char *line = mbuf;
+			while (line && *line && line < mbuf + n) {
+				char *nl = line;
+				while (nl < mbuf + n && *nl != '\n')
+					nl++;
+				char save = *nl;
+				*nl = '\0';
+				char *dash = line;
+				while (*dash && *dash != '-')
+					dash++;
+				if (*dash == '-') {
+					unsigned long st = 0, en = 0;
+					char *q = line;
+					while (q < dash) {
+						int c = *q++;
+						st <<= 4;
+						if (c >= '0' && c <= '9')
+							st |= (unsigned long)(c - '0');
+						else if (c >= 'a' && c <= 'f')
+							st |= (unsigned long)(c - 'a' + 10);
+					}
+					q = dash + 1;
+					while (q < nl) {
+						int c = *q++;
+						if (c >= '0' && c <= '9')
+							en = (en << 4) |
+							     (unsigned long)(c - '0');
+						else if (c >= 'a' && c <= 'f')
+							en = (en << 4) |
+							     (unsigned long)(c - 'a' + 10);
+						else
+							break;
+					}
+					if (fault >= st && fault < en) {
+						size_t ll = 0;
+						while (line[ll])
+							ll++;
+						line[ll] = '\n';
+						xyz_raw_syscall(SYS_write, 2,
+								 (long)line,
+								 (long)ll + 1,
+								 0, 0, 0);
+					}
+				}
+				*nl = save;
+				line = nl + 1;
+			}
+		}
+		xyz_raw_syscall(SYS_close, fd, 0, 0, 0, 0, 0);
+	}
 	xyz_raw_syscall(SYS_exit_group, 139, 0, 0, 0, 0, 0);
 	__builtin_unreachable();
 }
