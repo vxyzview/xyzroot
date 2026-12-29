@@ -31,6 +31,16 @@ struct elf_loaded {
 	unsigned long phdr;
 	unsigned short phent;
 	unsigned short phnum;
+	unsigned long map_start;
+	unsigned long map_end;
+};
+
+struct img_identity {
+	dev_t dev;
+	ino_t ino;
+	off_t size;
+	struct timespec mtime;
+	struct timespec ctime;
 };
 
 struct map_range {
@@ -50,8 +60,14 @@ static int g_engine_maps_captured;
 static struct map_range g_engine_maps[XYZ_MAX_MAPS];
 static int g_engine_map_count;
 
-static struct map_range g_guest_ranges[64];
-static int g_guest_range_count;
+static unsigned long g_old_main_start;
+static unsigned long g_old_main_end;
+static unsigned long g_old_interp_start;
+static unsigned long g_old_interp_end;
+static unsigned long g_old_stack_start;
+static unsigned long g_old_stack_size;
+static int g_img_valid;
+static struct img_identity g_img_id;
 
 static char g_chain_interp[4][XYZ_PATH_MAX];
 static char g_chain_arg[4][XYZ_PATH_MAX];
@@ -155,33 +171,33 @@ static int overlaps_engine(unsigned long start, unsigned long end)
 	return 0;
 }
 
-static void add_guest_range(unsigned long start, unsigned long end)
+static void unmap_range(unsigned long start, unsigned long end)
 {
-	if (end <= start)
-		return;
-	if (g_guest_range_count >= (int)(sizeof(g_guest_ranges) /
-					   sizeof(g_guest_ranges[0])))
-		return;
-	g_guest_ranges[g_guest_range_count].start = start;
-	g_guest_ranges[g_guest_range_count].end = end;
-	g_guest_range_count++;
+	if (end > start)
+		munmap((void *)start, end - start);
 }
 
-static void unmap_guest_ranges(unsigned long current_sp)
+static int same_img_identity(const struct stat *sb)
 {
-	for (int i = 0; i < g_guest_range_count; i++) {
-		unsigned long start = g_guest_ranges[i].start;
-		unsigned long end = g_guest_ranges[i].end;
-		if (end <= start)
-			continue;
-		/* A thread created without an alternate signal stack runs the
-		 * handler on its own guest stack; do not unmap it under the
-		 * handler. */
-		if (current_sp >= start && current_sp < end)
-			continue;
-		munmap((void *)start, end - start);
-	}
-	g_guest_range_count = 0;
+	if (!g_img_valid)
+		return 0;
+	return g_img_id.dev == sb->st_dev &&
+	       g_img_id.ino == sb->st_ino &&
+	       g_img_id.size == sb->st_size &&
+	       g_img_id.mtime.tv_sec == sb->st_mtim.tv_sec &&
+	       g_img_id.mtime.tv_nsec == sb->st_mtim.tv_nsec &&
+	       g_img_id.ctime.tv_sec == sb->st_ctim.tv_sec &&
+	       g_img_id.ctime.tv_nsec == sb->st_ctim.tv_nsec;
+}
+
+static void save_img_identity(const struct stat *sb)
+{
+	g_img_id.dev = sb->st_dev;
+	g_img_id.ino = sb->st_ino;
+	g_img_id.size = sb->st_size;
+	g_img_id.mtime = sb->st_mtim;
+	g_img_id.ctime = sb->st_ctim;
+	g_img_valid = 1;
 }
 
 static int guest_cwd_now(char *out, size_t cap)
@@ -214,7 +230,7 @@ static int resolve_in_guest(const char *path, char *host_out, size_t host_cap)
 	return 0;
 }
 
-static int map_elf(const char *host_path, struct elf_loaded *out)
+static int map_elf(const char *host_path, struct elf_loaded *out, int reuse)
 {
 	int fd = open(host_path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
@@ -306,6 +322,11 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 		Elf64_Phdr *p = &phdrs[i];
 		if (p->p_type != PT_LOAD || p->p_memsz == 0)
 			continue;
+		/* Same file is already mapped at the same addresses: keep
+		 * read-only/executable code pages (already faulted and shared)
+		 * and only reset writable data/BSS. */
+		if (reuse && !(p->p_flags & PF_W))
+			continue;
 		int prot = 0;
 		if (p->p_flags & PF_R)
 			prot |= PROT_READ;
@@ -385,7 +406,8 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 	}
 
 	close(fd);
-	add_guest_range(track_start, track_end);
+	out->map_start = track_start;
+	out->map_end = track_end;
 
 	unsigned long phdr_addr = 0;
 	for (int i = 0; i < eh.e_phnum; i++) {
@@ -509,10 +531,18 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	 */
 	char interp_host[XYZ_PATH_MAX];
 	int has_interp_path = 0;
+	int new_is_exec = 0;
+	struct stat vst;
+	memset(&vst, 0, sizeof(vst));
 	{
 		int vfd = open(cur_host, O_RDONLY | O_CLOEXEC);
 		if (vfd < 0)
 			return -errno;
+		if (fstat(vfd, &vst) != 0) {
+			int err = -errno;
+			close(vfd);
+			return err;
+		}
 		Elf64_Ehdr veh;
 		int vrc = pread_all(vfd, &veh, sizeof(veh), 0);
 		if (vrc < 0) {
@@ -568,6 +598,7 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 			interp_host[n] = '\0';
 			has_interp_path = 1;
 		}
+		new_is_exec = (veh.e_type == ET_EXEC);
 		close(vfd);
 		if (veh.e_type == ET_EXEC &&
 		    (g_engine_map_count == 0 || overlaps_engine(low, high)))
@@ -621,12 +652,31 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 		return rc;
 	}
 
-	unmap_guest_ranges((unsigned long)&stack);
+	/*
+	 * A shell loop usually re-execs the same static binary (for example
+	 * /bin/sh and /bin/cat are both busybox).  If the new image is the
+	 * same static ET_EXEC file, keep its read-only code pages mapped and
+	 * only reset the writable data/BSS segments.  Any PT_INTERP image or
+	 * a different file is loaded from scratch.
+	 */
+	int reuse = !has_interp_path && new_is_exec &&
+		     same_img_identity(&vst);
+	if (!reuse) {
+		unmap_range(g_old_main_start, g_old_main_end);
+		unmap_range(g_old_interp_start, g_old_interp_end);
+		g_old_main_start = g_old_main_end = 0;
+		g_old_interp_start = g_old_interp_end = 0;
+		g_img_valid = 0;
+	}
+	unmap_range(g_old_stack_start, g_old_stack_start + g_old_stack_size);
+	g_old_stack_start = stack_base;
+	g_old_stack_size = stack_size;
 
 	struct elf_loaded main_elf;
-	rc = map_elf(cur_host, &main_elf);
+	rc = map_elf(cur_host, &main_elf, reuse);
 	if (rc < 0) {
 		munmap(stack, stack_size);
+		g_old_stack_start = g_old_stack_size = 0;
 		return rc;
 	}
 
@@ -634,16 +684,27 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	int has_interp = 0;
 	memset(&interp_elf, 0, sizeof(interp_elf));
 	if (has_interp_path) {
-		int rc2 = map_elf(interp_host, &interp_elf);
+		int rc2 = map_elf(interp_host, &interp_elf, 0);
 		if (rc2 < 0) {
 			munmap(stack, stack_size);
+			g_old_stack_start = g_old_stack_size = 0;
 			return rc2;
 		}
 		has_interp = 1;
 	}
 
-	/* Track the new stack too. */
-	add_guest_range(stack_base, stack_base + stack_size);
+	g_old_main_start = main_elf.map_start;
+	g_old_main_end = main_elf.map_end;
+	if (has_interp) {
+		g_old_interp_start = interp_elf.map_start;
+		g_old_interp_end = interp_elf.map_end;
+	} else {
+		g_old_interp_start = g_old_interp_end = 0;
+	}
+	if (!has_interp_path && new_is_exec)
+		save_img_identity(&vst);
+	else
+		g_img_valid = 0;
 
 	char *self_guest = NULL;
 	char canonical[XYZ_PATH_MAX];

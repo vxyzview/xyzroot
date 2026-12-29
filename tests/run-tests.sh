@@ -258,6 +258,19 @@ run_engine -r "$ROOT" -- /bin/sh -c 'cd /bin; ./dyntest relarg'
 expect_contains "relative dynamic exec" "dyn argv0=./dyntest argc=2" "$OUT"
 expect_contains "relative dynamic exec cwd" "dyn cwd=/bin" "$OUT"
 
+run_engine -r "$ROOT" -- /bin/sh -c 'i=0; while [ $i -lt 10 ]; do /bin/sh -c "echo reuse-$i" || exit 1; i=$((i+1)); done'
+expect_eq "repeated same-binary exec" $'reuse-0
+reuse-1
+reuse-2
+reuse-3
+reuse-4
+reuse-5
+reuse-6
+reuse-7
+reuse-8
+reuse-9' "$OUT"
+expect_eq "repeated same-binary exec exit" 0 "$RC"
+
 if [ "$HAVE_STATIC_PIE" = 1 ]; then
 	run_engine -r "$ROOT" -- /bin/staticpie a b
 	expect_eq "static-PIE ELF runs" \

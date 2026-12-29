@@ -146,6 +146,114 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 		(unsigned int)offsetof(struct seccomp_data, nr));
 
 	/*
+	 * Fast-allow the syscalls every process uses to read/write memory,
+	 * allocate, and exit.  They are never intercepted, so returning
+	 * ALLOW here avoids scanning the whole interception table on the
+	 * common hot path.
+	 */
+	{
+		static const unsigned int fast_allow[] = {
+#ifdef SYS_read
+			SYS_read,
+#endif
+#ifdef SYS_write
+			SYS_write,
+#endif
+#ifdef SYS_close
+			SYS_close,
+#endif
+#ifdef SYS_lseek
+			SYS_lseek,
+#endif
+#ifdef SYS_mmap
+			SYS_mmap,
+#endif
+#ifdef SYS_mprotect
+			SYS_mprotect,
+#endif
+#ifdef SYS_munmap
+			SYS_munmap,
+#endif
+#ifdef SYS_brk
+			SYS_brk,
+#endif
+#ifdef SYS_rt_sigaction
+			SYS_rt_sigaction,
+#endif
+#ifdef SYS_rt_sigprocmask
+			SYS_rt_sigprocmask,
+#endif
+#ifdef SYS_rt_sigreturn
+			SYS_rt_sigreturn,
+#endif
+#ifdef SYS_arch_prctl
+			SYS_arch_prctl,
+#endif
+#ifdef SYS_gettid
+			SYS_gettid,
+#endif
+#ifdef SYS_sched_yield
+			SYS_sched_yield,
+#endif
+#ifdef SYS_clock_nanosleep
+			SYS_clock_nanosleep,
+#endif
+#ifdef SYS_exit
+			SYS_exit,
+#endif
+#ifdef SYS_ioctl
+			SYS_ioctl,
+#endif
+#ifdef SYS_getdents64
+			SYS_getdents64,
+#endif
+#ifdef SYS_pread64
+			SYS_pread64,
+#endif
+#ifdef SYS_pwrite64
+			SYS_pwrite64,
+#endif
+#ifdef SYS_futex
+			SYS_futex,
+#endif
+#ifdef SYS_clock_gettime
+			SYS_clock_gettime,
+#endif
+#ifdef SYS_exit_group
+			SYS_exit_group,
+#endif
+#ifdef SYS_getpid
+			SYS_getpid,
+#endif
+#ifdef SYS_getrandom
+			SYS_getrandom,
+#endif
+#ifdef SYS_prlimit64
+			SYS_prlimit64,
+#endif
+#ifdef SYS_set_robust_list
+			SYS_set_robust_list,
+#endif
+#ifdef SYS_rseq
+			SYS_rseq,
+#endif
+#ifdef SYS_madvise
+			SYS_madvise,
+#endif
+		};
+		for (size_t i = 0; i < sizeof(fast_allow) /
+					 sizeof(fast_allow[0]); i++) {
+			if (n + 2 > max)
+				return -1;
+			prog[n++] = (struct sock_filter)BPF_JUMP(
+				BPF_JMP | BPF_JEQ | BPF_K,
+				fast_allow[i], 0, 1);
+			prog[n++] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+		}
+	}
+
+	/*
 	 * vfork()/posix_spawn() use clone(CLONE_VM|CLONE_VFORK,...).  In
 	 * in-process mode an exec must not leave the vfork parent sleeping
 	 * forever (we do not call the kernel's execve), so trap only the
