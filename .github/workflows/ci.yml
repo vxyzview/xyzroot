@@ -111,13 +111,17 @@ jobs:
           clang --version
           ld.lld --version
 
-      - name: Build sanitized engine and unit tests
+      - name: Build sanitized engines and unit tests
         run: |
           mkdir -p build/san
           clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
             -fno-strict-aliasing -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
             -o build/san/xyzroot src/*.c -fuse-ld=lld
+          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
+            -fno-strict-aliasing -fno-omit-frame-pointer \
+            -fsanitize=undefined -fno-sanitize-recover=all \
+            -o build/san/xyzroot-ubsan src/*.c -fuse-ld=lld
           clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
             -fno-strict-aliasing -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -129,7 +133,7 @@ jobs:
             -Isrc -o build/san/test_path tests/unit/test_path.c \
             src/path.c -fuse-ld=lld
 
-      - name: Sanitized unit tests
+      - name: Sanitized unit tests (ASan + UBSan)
         env:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
@@ -137,19 +141,25 @@ jobs:
           build/san/test_filter
           build/san/test_path
 
-      - name: Sanitized in-process seccomp/SIGSYS tests
+      - name: Sanitized PTRACE_SEIZE seccomp fallback tests (ASan + UBSan)
         env:
-          XYZROOT_EXPECT_SYSTRAP: "1"
+          XYZROOT_NO_SYSTRAP: "1"
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/run-tests.sh "$PWD/build/san/xyzroot"
 
-      - name: Sanitized forced-ptrace tests
+      - name: Sanitized forced-ptrace tests (ASan + UBSan)
         env:
           XYZROOT_NO_SECCOMP: "1"
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/run-tests.sh "$PWD/build/san/xyzroot"
+
+      - name: Sanitized in-process systrap tests (UBSan)
+        env:
+          XYZROOT_EXPECT_SYSTRAP: "1"
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: timeout 120 tests/run-tests.sh "$PWD/build/san/xyzroot-ubsan"
 
   android-build:
     name: Android build (all four ABIs, API 26)
