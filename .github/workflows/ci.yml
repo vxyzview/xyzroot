@@ -106,28 +106,21 @@ jobs:
             done
           done
 
-      - name: Install musl tools for the emulator guest
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-
       - name: Build emulator and Linux-host guest fixtures
         run: |
           NDK="${{ steps.ndk.outputs.ndk-path }}"
           BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p build/emulator
-          # Static musl guests for the Android emulator (plain Linux ABI; no bionic
-          # arc4random/MADV_WIPEONFORK dependency on Android 8 kernels).
-          musl-gcc -static -O2 -Wall -Wextra -Werror \
-            -o build/emulator/guesttest-x86_64 tests/emulator/guesttest.c
-          musl-gcc -static -O2 -Wall -Wextra -Werror \
-            -o build/emulator/child-x86_64 tests/emulator/child.c
-          # Static bionic guests for running the bionic engine builds on the Linux
-          # runner (the emulator uses the musl guests above).
-          "$BIN/x86_64-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
-            -o build/emulator/guesttest-x86_64-static tests/emulator/guesttest.c
-          "$BIN/x86_64-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
-            -o build/emulator/child-x86_64-static tests/emulator/child.c
+          # Freestanding baseline x86_64 guest for the Android emulator: no libc,
+          # no PT_INTERP and no AVX2, so it runs on Android 8.0 kernels where
+          # static bionic (MADV_WIPEONFORK) and x86-64-v3 musl (SIGILL) fail.
+          "$BIN/x86_64-linux-android26-clang" -nostdlib -static -fno-pie \
+            -fno-stack-protector -fno-builtin -ffreestanding -O2 \
+            -Wall -Wextra -Werror -Wl,-no-pie -Wl,--build-id=none \
+            -Wl,-z,noexecstack \
+            -o build/emulator/guesttest-x86_64 tests/emulator/guesttest_raw.c
+          # Static bionic guests for running the bionic i386 engine on the Linux
+          # runner.
           "$BIN/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
             -o build/emulator/guesttest-x86-static tests/emulator/guesttest.c
           "$BIN/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \

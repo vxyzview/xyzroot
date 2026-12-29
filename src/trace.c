@@ -345,6 +345,7 @@ static int write_block_and_build_regs(pid_t tid, struct tid_state *st,
 					   st->block_len) < 0)
 				return -EFAULT;
 		}
+		XYZ_DBG("scratch tid=%d base=%lx len=%zu off0=%zu", (int)tid, base, st->block_len, st->path_off[0]);
 		for (int i = 0; i < st->npaths; i++)
 			xyz_regs_set_arg(out, st->path_arg[i],
 					  base + st->path_off[i]);
@@ -1105,9 +1106,17 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 		if (st->modified) {
 			struct xyz_regs mod;
 			int wr = write_block_and_build_regs(tid, st, &mod);
-			if (wr == 0)
-				xyz_setregs(tid, &mod);
-			else
+			if (wr == 0) {
+				int sr = xyz_setregs(tid, &mod);
+				XYZ_DBG("setregs tid=%d rc=%d nr=%ld arg0=%lx", (int)tid, sr, xyz_regs_nr(&mod), xyz_regs_arg(&mod, 0));
+				char rb[128];
+				if (st->path_off[0] < st->block_len &&
+				    xyz_mem_read(tid, xyz_regs_arg(&mod, 0),
+						  rb, sizeof(rb) - 1) == 0) {
+					rb[sizeof(rb) - 1] = 0;
+					XYZ_DBG("readback arg0='%s'", rb);
+				}
+			} else
 				xyz_log("write translated args(%d): %s",
 					 (int)tid, strerror(-wr));
 		}

@@ -48,11 +48,12 @@ trap 'rm -rf "$WORK"' EXIT
 time_ms() { # command...
 	local t0 t1 rc
 	t0=$(date +%s%N)
-	"$@" >/dev/null 2>&1
+	"$@" >/dev/null 2>"$WORK/err"
 	rc=$?
 	t1=$(date +%s%N)
 	if [ $rc -ne 0 ]; then
 		echo "bench.sh: command failed (rc=$rc): $*" >&2
+		sed 's/^/    /' "$WORK/err" >&2 || true
 		return 1
 	fi
 	echo $(( (t1 - t0) / 1000000 ))
@@ -125,6 +126,8 @@ engine_label() {
 	esac
 }
 
+BENCH_FAILURES=0
+
 run_workload() { # workload label
 	local wl=$1 desc=$2
 	echo
@@ -132,10 +135,11 @@ run_workload() { # workload label
 	local base=-1
 	for eng in "${engines[@]}"; do
 		local t
-		t=$(total_ms run_engine "$eng" "$wl") || {
+		if ! t=$(total_ms run_engine "$eng" "$wl"); then
 			echo "$(engine_label "$eng"): FAILED"
-			exit 1
-		}
+			BENCH_FAILURES=$((BENCH_FAILURES + 1))
+			continue
+		fi
 		if [ "$base" -lt 0 ]; then
 			base=$t
 		fi
@@ -159,3 +163,9 @@ fi
 run_workload startup "exec /bin/true"
 run_workload syscalls "shell loop, 5000 iterations"
 run_workload paths "200x cat /etc/hostname"
+
+if [ "$BENCH_FAILURES" -ne 0 ]; then
+	echo
+	echo "bench.sh: $BENCH_FAILURES engine/workload combination(s) failed" >&2
+	exit 1
+fi

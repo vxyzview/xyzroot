@@ -9,8 +9,7 @@ adb shell "mkdir -p /data/local/tmp/xyzroot-rootfs/bin /data/local/tmp/xyzroot-r
 adb shell "chmod 1777 /data/local/tmp/xyzroot-rootfs/tmp"
 adb push build/android/jniLibs/x86_64/libxyzroot.so /data/local/tmp/xyzroot
 adb push build/emulator/guesttest-x86_64 /data/local/tmp/xyzroot-rootfs/bin/guesttest
-adb push build/emulator/child-x86_64 /data/local/tmp/xyzroot-rootfs/bin/child
-adb shell "chmod 755 /data/local/tmp/xyzroot /data/local/tmp/xyzroot-rootfs/bin/guesttest /data/local/tmp/xyzroot-rootfs/bin/child"
+adb shell "chmod 755 /data/local/tmp/xyzroot /data/local/tmp/xyzroot-rootfs/bin/guesttest"
 adb shell "echo xyzroot-guest > /data/local/tmp/xyzroot-rootfs/etc/hostname"
 adb shell "ln -sf /etc/hostname /data/local/tmp/xyzroot-rootfs/linkabs; ln -sf /etc/passwd /data/local/tmp/xyzroot-rootfs/escape"
 adb shell "mkdir -p /data/local/tmp/xyzroot-bind; echo bind-data > /data/local/tmp/xyzroot-bind/f"

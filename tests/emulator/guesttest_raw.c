@@ -1,0 +1,268 @@
+/*
+ * Freestanding x86_64 guest for the Android emulator job.
+ *
+ * Built with -nostdlib (no libc at all) so the binary is baseline x86-64 and
+ * has no bionic/musl version dependencies: it runs on Android 8.0 kernels,
+ * where static bionic aborts on MADV_WIPEONFORK and distro musl may be built
+ * for x86-64-v3 (AVX2) and die with SIGILL.
+ *
+ * It exercises xyzroot's core contract with raw syscalls: fake identity,
+ * rootfs confinement, absolute symlinks, relative paths after chdir, writes,
+ * /dev/shm, a bind mount, stat uid/gid patching, fake chown, fork and exit
+ * status.
+ */
+typedef unsigned long u64;
+typedef unsigned int u32;
+typedef long s64;
+
+#define SYS_read 0
+#define SYS_write 1
+#define SYS_close 3
+#define SYS_pipe 22
+#define SYS_clone 56
+#define SYS_wait4 61
+#define SYS_getcwd 79
+#define SYS_chdir 80
+#define SYS_getgid 104
+#define SYS_geteuid 107
+#define SYS_getegid 108
+#define SYS_getuid 102
+#define SYS_newfstatat 262
+#define SYS_exit_group 231
+#define SYS_openat 257
+#define SYS_fchownat 260
+
+#define AT_FDCWD (-100)
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_CREAT 0100
+#define O_TRUNC 01000
+#define SIGCHLD 17
+
+static int fails;
+
+static inline s64 sc6(s64 nr, s64 a0, s64 a1, s64 a2, s64 a3, s64 a4,
+		       s64 a5)
+{
+	register s64 r10 __asm__("r10") = a3;
+	register s64 r8 __asm__("r8") = a4;
+	register s64 r9 __asm__("r9") = a5;
+	s64 ret;
+	__asm__ volatile("syscall"
+			 : "=a"(ret)
+			 : "a"(nr), "D"(a0), "S"(a1), "d"(a2),
+			   "r"(r10), "r"(r8), "r"(r9)
+			 : "rcx", "r11", "memory");
+	return ret;
+}
+
+static inline s64 sys0(s64 nr)
+{
+	return sc6(nr, 0, 0, 0, 0, 0, 0);
+}
+
+static inline s64 sys1(s64 nr, s64 a)
+{
+	return sc6(nr, a, 0, 0, 0, 0, 0);
+}
+
+static inline s64 sys2(s64 nr, s64 a, s64 b)
+{
+	return sc6(nr, a, b, 0, 0, 0, 0);
+}
+
+static inline s64 sys3(s64 nr, s64 a, s64 b, s64 c)
+{
+	return sc6(nr, a, b, c, 0, 0, 0);
+}
+
+/* Minimal freestanding helpers (compiler may emit calls to these). */
+void *memcpy(void *dst, const void *src, u64 n)
+{
+	unsigned char *d = dst;
+	const unsigned char *s = src;
+	while (n--)
+		*d++ = *s++;
+	return dst;
+}
+
+void *memset(void *dst, int c, u64 n)
+{
+	unsigned char *d = dst;
+	while (n--)
+		*d++ = (unsigned char)c;
+	return dst;
+}
+
+u64 strlen(const char *s)
+{
+	u64 n = 0;
+	while (s[n])
+		n++;
+	return n;
+}
+
+int memcmp(const void *a, const void *b, u64 n)
+{
+	const unsigned char *x = a, *y = b;
+	while (n--) {
+		if (*x != *y)
+			return (int)*x - (int)*y;
+		x++;
+		y++;
+	}
+	return 0;
+}
+
+static void puts_raw(const char *s)
+{
+	sc6(SYS_write, 1, (s64)s, (s64)strlen(s), 0, 0, 0);
+}
+
+static void mark(const char *name, int ok)
+{
+	puts_raw(ok ? "ok   " : "FAIL ");
+	puts_raw(name);
+	puts_raw("\n");
+	if (!ok)
+		fails++;
+}
+
+static s64 openat_raw(const char *path, s64 flags, s64 mode)
+{
+	return sc6(SYS_openat, AT_FDCWD, (s64)path, flags, mode, 0, 0);
+}
+
+static int read_file(const char *path, char *buf, s64 cap)
+{
+	s64 fd = openat_raw(path, O_RDONLY, 0);
+	if (fd < 0)
+		return -1;
+	s64 n = sys3(SYS_read, fd, (s64)buf, cap - 1);
+	sys1(SYS_close, fd);
+	if (n < 0)
+		return -1;
+	buf[n] = '\0';
+	return (int)n;
+}
+
+__attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
+{
+	(void)argc;
+	(void)argv;
+	(void)envp;
+	char buf[512];
+	char cwd[512];
+	unsigned char st[160];
+
+	mark("getuid/geteuid are 0",
+	     sys0(SYS_getuid) == 0 && sys0(SYS_geteuid) == 0);
+	mark("getgid/getegid are 0",
+	     sys0(SYS_getgid) == 0 && sys0(SYS_getegid) == 0);
+
+	cwd[0] = '\0';
+	s64 cr = sys2(SYS_getcwd, (s64)cwd, (s64)sizeof(cwd));
+	mark("initial getcwd is /", cr > 0 && cwd[0] == '/' && cwd[1] == '\0');
+
+	int n = read_file("/etc/hostname", buf, sizeof(buf));
+	mark("rootfs /etc/hostname is the guest file",
+	     n > 0 && memcmp(buf, "xyzroot-guest\n", 14) == 0);
+
+	for (int i = 0; i < (int)sizeof(st); i++)
+		st[i] = 0;
+	s64 sr = sc6(SYS_newfstatat, AT_FDCWD, (s64)"/etc/hostname",
+		      (s64)st, 0, 0, 0);
+	u32 suid, sgid;
+	memcpy(&suid, st + 28, 4);
+	memcpy(&sgid, st + 32, 4);
+	mark("stat reports uid/gid 0", sr == 0 && suid == 0 && sgid == 0);
+
+	n = read_file("/linkabs", buf, sizeof(buf));
+	mark("absolute symlink resolves inside the guest root",
+	     n > 0 && memcmp(buf, "xyzroot-guest\n", 14) == 0);
+
+	mark("absolute symlink cannot escape the guest root",
+	     openat_raw("/escape", O_RDONLY, 0) < 0);
+
+	mark("chdir /etc succeeds", sys1(SYS_chdir, (s64)"/etc") == 0);
+	cwd[0] = '\0';
+	cr = sys2(SYS_getcwd, (s64)cwd, (s64)sizeof(cwd));
+	mark("getcwd after chdir is /etc",
+	     cr > 0 && !memcmp(cwd, "/etc\0", 5));
+	n = read_file("hostname", buf, sizeof(buf));
+	mark("relative open after chdir uses the guest cwd",
+	     n > 0 && memcmp(buf, "xyzroot-guest\n", 14) == 0);
+	mark("chdir / succeeds", sys1(SYS_chdir, (s64)"/") == 0);
+
+	s64 fd = openat_raw("/tmp/w", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	int wrote = 0;
+	if (fd >= 0) {
+		wrote = sys3(SYS_write, fd, (s64)"written", 7) == 7;
+		sys1(SYS_close, fd);
+	}
+	n = read_file("/tmp/w", buf, sizeof(buf));
+	mark("create/write/read /tmp/w",
+	     fd >= 0 && wrote && n == 7 && memcmp(buf, "written", 7) == 0);
+
+	fd = openat_raw("/dev/shm/shm", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	mark("write /dev/shm/shm", fd >= 0);
+	if (fd >= 0)
+		sys1(SYS_close, fd);
+
+	n = read_file("/mnt/f", buf, sizeof(buf));
+	mark("bind mount is readable",
+	     n > 0 && memcmp(buf, "bind-data\n", 11) == 0);
+
+	mark("chown is faked as root",
+	     sc6(SYS_fchownat, AT_FDCWD, (s64)"/tmp/w", 123, 456, 0, 0) == 0);
+
+	/* fork() + pipe + wait4 */
+	long pfd[2];
+	int pipe_ok = sys1(SYS_pipe, (s64)pfd) == 0;
+	if (pipe_ok) {
+		s64 pid = sc6(SYS_clone, SIGCHLD, 0, 0, 0, 0, 0);
+		if (pid == 0) {
+			sys3(SYS_write, pfd[1], (s64)"child\n", 6);
+			sys1(SYS_exit_group, 42);
+			for (;;) {
+			}
+		}
+		char pbuf[16];
+		s64 rn = sys3(SYS_read, pfd[0], (s64)pbuf, sizeof(pbuf));
+		int status = 0;
+		s64 wr = sc6(SYS_wait4, pid, (s64)&status, 0, 0, 0, 0);
+		mark("fork+pipe output",
+		     rn == 6 && memcmp(pbuf, "child\n", 6) == 0);
+		mark("fork child exit status",
+		     wr == pid && (status & 0x7f) == 0 &&
+		     ((status >> 8) & 0xff) == 42);
+	} else {
+		mark("pipe", 0);
+	}
+
+	if (fails == 0)
+		puts_raw("GUESTTEST_OK\n");
+	else
+		puts_raw("GUESTTEST_FAILED\n");
+	sys1(SYS_exit_group, fails ? 1 : 0);
+	for (;;) {
+	}
+}
+
+__attribute__((naked, noreturn)) void _start(void)
+{
+	__asm__ volatile(
+		"xor %%rbp, %%rbp\n"
+		"mov (%%rsp), %%rdi\n"
+		"lea 8(%%rsp), %%rsi\n"
+		"lea 16(%%rsp,%%rdi,8), %%rdx\n"
+		"and $-16, %%rsp\n"
+		"call guest_main\n"
+		"mov $231, %%rax\n"
+		"xor %%rdi, %%rdi\n"
+		"syscall\n"
+		"hlt\n"
+		:
+		:
+		: "memory");
+}
