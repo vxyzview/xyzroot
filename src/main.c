@@ -175,6 +175,17 @@ static void run_child(int new_session, const char *cmd, char **guest_argv)
 
 	signal(SIGHUP, SIG_DFL);
 
+	/* Install the seccomp filter before PTRACE_TRACEME so the parent does
+	 * not need to trace setup syscalls.  The first traced syscall is the
+	 * execve below: PTRACE_EVENT_SECCOMP when our filter works, a normal
+	 * syscall-entry stop in the portable ptrace fallback, or SIGSYS under
+	 * an outer seccomp sandbox.  XYZROOT_NO_SECCOMP forces the portable
+	 * ptrace fallback (useful for debugging and for benchmarking both
+	 * modes side by side). */
+	XYZ_DBG("child installing filter");
+	if (!getenv("XYZROOT_NO_SECCOMP"))
+		(void)xyz_filter_install();
+
 	XYZ_DBG("child before TRACEME");
 	if (ptrace(PTRACE_TRACEME, 0, 0, 0) < 0) {
 		xyz_log("ptrace(TRACEME): %s", strerror(errno));
@@ -183,24 +194,8 @@ static void run_child(int new_session, const char *cmd, char **guest_argv)
 	/* Stop and let the parent install ptrace options. */
 	kill(getpid(), SIGSTOP);
 
-	/* From here on use raw syscalls only: a seccomp filter may be live.
-	 * XYZROOT_NO_SECCOMP forces the portable ptrace fallback (useful for
-	 * debugging and for benchmarking the two modes side by side). */
-	XYZ_DBG("child resumed, installing filter");
-	if (!getenv("XYZROOT_NO_SECCOMP"))
-		(void)xyz_filter_install();
-	XYZ_DBG("child filter attempted");
-
-	/* Probe: triggers either PTRACE_EVENT_SECCOMP (our filter works), a
-	 * plain syscall (fallback), or SIGSYS (an outer seccomp sandbox that
-	 * we need to cooperate with).  The probe path is not guest code and is
-	 * never translated. */
-	long fd = xyz_raw3(SYS_openat, AT_FDCWD, (long)"/",
-			    O_RDONLY | O_DIRECTORY);
-	if (fd >= 0)
-		xyz_raw1(SYS_close, fd);
-
-	XYZ_DBG("child about to exec %s", cmd);
+	/* From here on use raw syscalls only: a seccomp filter may be live. */
+	XYZ_DBG("child resumed, about to exec %s", cmd);
 	long rv = xyz_raw3(SYS_execve, (long)cmd, (long)guest_argv,
 			    (long)environ);
 	XYZ_DBG("child exec returned %ld", rv);

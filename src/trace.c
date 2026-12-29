@@ -881,24 +881,14 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 				st->force_error = pr;
 		}
 
-		if (st->force_error == 0 && is_exec == 0) {
-			if (id == XYZ_SC_open || id == XYZ_SC_openat ||
-			    id == XYZ_SC_openat2) {
-				unsigned long fp = xyz_regs_arg(regs,
-					info->flags_arg[0]);
-				if (id == XYZ_SC_openat2) {
-					uint64_t how_flags = 0;
-					if (fp &&
-					    xyz_mem_read(tid, fp, &how_flags,
-							  sizeof(how_flags)) == 0)
-						fp = (unsigned long)how_flags;
-					else
-						fp = 0;
-				}
-				if (fp & (O_CREAT | O_TRUNC))
-					st->invalidates = 1;
-			}
-		}
+		/*
+		 * open/openat/openat2 never change how a path resolves:
+		 * O_CREAT can only create a regular file (not a directory
+		 * or symlink), and O_TRUNC only changes file contents.
+		 * Keeping the path cache warm across the common
+		 * "> file" / O_CREAT open avoids clearing the whole cache
+		 * on every shell redirection.
+		 */
 	}
 
 	if (st->force_error) {
@@ -1112,10 +1102,24 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 		resume_cont(tid, 0);
 		return;
 	}
-	if (g_mode != MODE_NESTED)
+	int handled;
+	if (g_mode == MODE_PTRACE && st->sc_valid && st->in_syscall) {
+		/* On kernels that report the ptrace syscall-entry stop before
+		 * seccomp, the pending translation was already built from the
+		 * original guest registers.  The registers now hold the
+		 * translated values, so do not resolve them as a guest path
+		 * a second time. */
 		g_mode = MODE_SECCOMP;
-	XYZ_DBG("seccomp event tid=%d nr=%ld", (int)tid, xyz_regs_nr(&regs));
-	int handled = prepare_syscall(tid, st, &regs);
+		handled = 1;
+		XYZ_DBG("seccomp event after ptrace entry tid=%d id=%d",
+			 (int)tid, (int)st->sc_id);
+	} else {
+		if (g_mode != MODE_NESTED)
+			g_mode = MODE_SECCOMP;
+		XYZ_DBG("seccomp event tid=%d nr=%ld",
+			 (int)tid, xyz_regs_nr(&regs));
+		handled = prepare_syscall(tid, st, &regs);
+	}
 	XYZ_DBG("seccomp event handled=%d id=%d need_exit=%d modified=%d",
 		 handled, (int)st->sc_id, st->need_exit, st->modified);
 	if (!handled) {
@@ -1285,6 +1289,14 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 		}
 		g_mode = MODE_NESTED;
 		refresh_outer_maps(tid);
+		if (!st->sc_valid) {
+			/* Seccomp runs before the ptrace entry stop on some
+			 * kernels (Linux 4.4), so prepare this first syscall
+			 * from its original registers now. */
+			struct xyz_regs entry_regs;
+			if (xyz_getregs(tid, &entry_regs) == 0)
+				(void)prepare_syscall(tid, st, &entry_regs);
+		}
 		if (st->sc_valid) {
 			struct xyz_regs mod;
 			if (write_block_and_build_regs(tid, st, &mod) == 0)
