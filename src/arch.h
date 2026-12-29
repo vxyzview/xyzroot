@@ -343,11 +343,20 @@ static inline void xyz_uc_set_ret(void *ucp, long ret)
 #endif
 }
 
+/* Set at systrap startup when FSGSBASE is usable; avoids two arch_prctl
+ * syscalls per intercepted syscall on x86_64. */
+extern int xyz_use_fsgsbase;
+
 /* Save/switch the thread pointer so an in-process SIGSYS handler can run
  * engine libc code while the guest's libc owns the normal TLS slot. */
 static inline unsigned long xyz_tls_get(void)
 {
 #if defined(__x86_64__)
+	if (xyz_use_fsgsbase) {
+		unsigned long v;
+		__asm__ volatile("rdfsbase %0" : "=r"(v));
+		return v;
+	}
 	unsigned long v = 0;
 	(void)xyz_raw_syscall(SYS_arch_prctl, 0x1003, (long)&v, 0, 0, 0, 0);
 	return v;
@@ -363,6 +372,10 @@ static inline unsigned long xyz_tls_get(void)
 static inline void xyz_tls_set(unsigned long v)
 {
 #if defined(__x86_64__)
+	if (xyz_use_fsgsbase) {
+		__asm__ volatile("wrfsbase %0" :: "r"(v));
+		return;
+	}
 	(void)xyz_raw_syscall(SYS_arch_prctl, 0x1002, (long)v, 0, 0, 0, 0);
 #elif defined(__aarch64__)
 	__asm__ volatile("msr tpidr_el0, %0" :: "r"(v));

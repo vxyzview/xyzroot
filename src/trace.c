@@ -32,6 +32,8 @@
 
 extern char **environ;
 
+int xyz_use_fsgsbase;
+
 #ifndef SYS_SECCOMP
 #define SYS_SECCOMP 1
 #endif
@@ -1050,19 +1052,26 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 				continue;
 			}
 
-			int dirfd = AT_FDCWD;
-			if (info->dirfd_arg[i] >= 0)
-				dirfd = (int)xyz_regs_arg(regs,
-							   info->dirfd_arg[i]);
-			if (dirfd == AT_FDCWD) {
-				if (get_guest_cwd(tid, st, cwd, sizeof(cwd)) < 0)
-					copy_str(cwd, sizeof(cwd), "/");
+			if (guest_path[i][0] == '/') {
+				/* Absolute paths ignore cwd and dirfd. */
+				copy_str(cwd, sizeof(cwd), "/");
 			} else {
-				int gr = get_dirfd_guest(tid, dirfd, cwd,
-							  sizeof(cwd));
-				if (gr < 0) {
-					st->force_error = gr;
-					break;
+				int dirfd = AT_FDCWD;
+				if (info->dirfd_arg[i] >= 0)
+					dirfd = (int)xyz_regs_arg(
+						regs,
+						info->dirfd_arg[i]);
+				if (dirfd == AT_FDCWD) {
+					if (get_guest_cwd(tid, st, cwd,
+							   sizeof(cwd)) < 0)
+						copy_str(cwd, sizeof(cwd), "/");
+				} else {
+					int gr = get_dirfd_guest(tid, dirfd, cwd,
+								  sizeof(cwd));
+					if (gr < 0) {
+						st->force_error = gr;
+						break;
+					}
 				}
 			}
 
@@ -1651,6 +1660,33 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 
 static void systrap_sigsys(int sig, siginfo_t *si, void *ucp);
 
+#if defined(__x86_64__)
+static int detect_fsgsbase(void)
+{
+	unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+	__asm__ volatile("cpuid"
+			 : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+			 : "a"(0));
+	if (eax < 7)
+		return 0;
+	eax = 7;
+	ecx = 0;
+	__asm__ volatile("cpuid"
+			 : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+			 : "a"(7), "c"(0));
+	if ((ebx & 1u) == 0)
+		return 0;
+	/* Linux enables CR4.FSGSBASE for userspace since 5.9. */
+	struct utsname u;
+	if (uname(&u) != 0)
+		return 0;
+	int maj = 0, min = 0;
+	if (sscanf(u.release, "%d.%d", &maj, &min) != 2)
+		return 0;
+	return maj > 5 || (maj == 5 && min >= 9);
+}
+#endif
+
 static int capture_exec_ranges(void)
 {
 	FILE *f = fopen("/proc/self/maps", "r");
@@ -1782,11 +1818,10 @@ void xyz_systrap_restore_mask(void)
 #endif
 }
 
-static int systrap_handle(void *ucp)
+static int systrap_handle(void *ucp, pid_t tid)
 {
 	struct xyz_regs regs;
 	xyz_uc_get_regs(ucp, &regs);
-	pid_t tid = getpid();
 	struct tid_state *st = &g_tids[0];
 	g_mode = MODE_SYSTRAP;
 #if defined(__x86_64__) || defined(__aarch64__)
@@ -1912,7 +1947,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	(void)si;
 	unsigned long guest_tls = xyz_tls_get();
 	xyz_tls_set(g_engine_tls);
-	pid_t me = getpid();
+	pid_t me = (pid_t)xyz_raw_syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
 	if (__atomic_load_n(&g_systrap_lock, __ATOMIC_ACQUIRE) &&
 	    __atomic_load_n(&g_systrap_lock_owner, __ATOMIC_RELAXED) != me)
 		__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
@@ -1921,7 +1956,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		__asm__ __volatile__("" ::: "memory");
 	}
 	g_systrap_lock_owner = me;
-	int do_jump = systrap_handle(ucp);
+	int do_jump = systrap_handle(ucp, me);
 	unsigned long jump_entry = g_systrap_jump_entry;
 	unsigned long jump_sp = g_systrap_jump_sp;
 	__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
@@ -1945,6 +1980,9 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	    old_sa.sa_handler != SIG_IGN)
 		return -1;
 
+#if defined(__x86_64__)
+	xyz_use_fsgsbase = detect_fsgsbase();
+#endif
 	g_engine_tls = xyz_tls_get();
 	xyz_mem_self = 1;
 	g_mode = MODE_SYSTRAP;

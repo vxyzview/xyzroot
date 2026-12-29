@@ -10,11 +10,14 @@
 #   RUNS=n           number of repetitions per engine (default: 5)
 #
 # Workloads (all run the same static busybox inside the rootfs):
-#   startup   /bin/true
-#   syscalls  sh loop with 5000 arithmetic iterations (no path lookups)
+#   startup    /bin/true
+#   syscalls   sh loop with 5000 arithmetic iterations (no path lookups)
 #   paths      sh loop running `cat /etc/hostname` 200 times
+#   redirects  sh loop opening /etc/hostname by redirection 1000 times
+#   find       `find /etc/tree -type f` 10 times over a 40-file tree
 #
-# Reported values are total wall-clock milliseconds over RUNS repetitions.
+# Reported values are median wall-clock milliseconds per run over RUNS
+# interleaved repetitions.
 #
 # Note: chroot is run through sudo when the benchmark is not root, so its
 # startup number includes sudo's own overhead.
@@ -42,8 +45,18 @@ mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp"
 chmod 1777 "$ROOT/tmp"
 cp "$BUSYBOX" "$ROOT/bin/busybox"
 chmod 755 "$ROOT/bin/busybox"
-for a in sh cat true; do ln -sf busybox "$ROOT/bin/$a"; done
+for a in sh cat true find; do ln -sf busybox "$ROOT/bin/$a"; done
 printf 'xyzroot-benchmark\n' > "$ROOT/etc/hostname"
+mkdir -p "$ROOT/etc/tree/a/b" "$ROOT/etc/tree/c/d"
+for i in $(seq 1 40); do
+	case $((i % 4)) in
+	0) d="$ROOT/etc/tree/a/b" ;;
+	1) d="$ROOT/etc/tree/a" ;;
+	2) d="$ROOT/etc/tree/c/d" ;;
+	*) d="$ROOT/etc/tree/c" ;;
+	esac
+	printf 'xyzroot benchmark file %s\n' "$i" > "$d/f$i"
+done
 trap 'rm -rf "$WORK"' EXIT
 
 # Find a proot invocation that works on this kernel.  Some proot builds/kernels
@@ -95,6 +108,10 @@ time_ms() { # command...
 SYSCALL_SCRIPT='i=0; while [ $i -lt 5000 ]; do i=$((i+1)); done'
 PATH_SCRIPT='i=0; while [ $i -lt 200 ]; do cat /etc/hostname > /tmp/out; i=$((i+1)); done'
 NATIVE_PATH_SCRIPT="i=0; while [ \$i -lt 200 ]; do cat '$ROOT/etc/hostname' > '$ROOT/tmp/out'; i=\$((i+1)); done"
+REDIR_SCRIPT='i=0; while [ $i -lt 1000 ]; do : < /etc/hostname; i=$((i+1)); done'
+NATIVE_REDIR_SCRIPT="i=0; while [ \$i -lt 1000 ]; do : < '$ROOT/etc/hostname'; i=\$((i+1)); done"
+FIND_SCRIPT='i=0; while [ $i -lt 10 ]; do find /etc/tree -type f > /tmp/out; i=$((i+1)); done'
+NATIVE_FIND_SCRIPT="i=0; while [ \$i -lt 10 ]; do '$ROOT/bin/busybox' find '$ROOT/etc/tree' -type f > '$ROOT/tmp/out'; i=\$((i+1)); done"
 
 CHROOT_PREFIX=()
 CHROOT_OK=0
@@ -115,6 +132,8 @@ run_engine() { # engine workload
 		startup) "$ROOT/bin/busybox" true ;;
 		syscalls) "$ROOT/bin/busybox" sh -c "$SYSCALL_SCRIPT" ;;
 		paths) "$ROOT/bin/busybox" sh -c "$NATIVE_PATH_SCRIPT" ;;
+		redirects) "$ROOT/bin/busybox" sh -c "$NATIVE_REDIR_SCRIPT" ;;
+		find) "$ROOT/bin/busybox" sh -c "$NATIVE_FIND_SCRIPT" ;;
 		esac
 		return
 		;;
@@ -128,6 +147,8 @@ run_engine() { # engine workload
 	startup) "${cmd[@]}" /bin/true ;;
 	syscalls) "${cmd[@]}" /bin/sh -c "$SYSCALL_SCRIPT" ;;
 	paths) "${cmd[@]}" /bin/sh -c "$PATH_SCRIPT" ;;
+	redirects) "${cmd[@]}" /bin/sh -c "$REDIR_SCRIPT" ;;
+	find) "${cmd[@]}" /bin/sh -c "$FIND_SCRIPT" ;;
 	*) echo "bench.sh: unknown workload $wl" >&2; return 1 ;;
 	esac
 }
@@ -209,6 +230,8 @@ fi
 run_workload startup "exec /bin/true"
 run_workload syscalls "shell loop, 5000 iterations"
 run_workload paths "200x cat /etc/hostname"
+run_workload redirects "1000x shell redirection open /etc/hostname"
+run_workload find "10x find /etc/tree -type f (40 files)"
 
 if [ "$BENCH_FAILURES" -ne 0 ]; then
 	echo
