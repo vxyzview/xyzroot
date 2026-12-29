@@ -97,6 +97,7 @@ struct tid_state {
 
 	/* state machines */
 	int in_syscall;	/* PTRACE / SECCOMP exit expected */
+	int seccomp_skip_entry;	/* Linux 4.4: ptrace entry stop follows seccomp */
 	int phase;		/* nested mode */
 	int in_sigsys;
 
@@ -112,6 +113,10 @@ static int g_mode = MODE_PTRACE;
  * registers are callee-saved there), off on x86_64/aarch64 unless
  * XYZROOT_SAFE_REGS is set. */
 static int g_restore_regs = 0;
+/* Linux 4.4 (and some older kernels) run seccomp before the ptrace
+ * syscall-entry stop.  In that case a PTRACE_SYSCALL from a seccomp event
+ * delivers a ptrace entry stop before the real syscall-exit stop. */
+static int g_seccomp_first = 0;
 static int g_started;
 static int g_nested_notrap[XYZ_SC_COUNT];
 
@@ -180,6 +185,7 @@ static void clear_pending(struct tid_state *st)
 	st->post_size = 0;
 	st->invalidates = 0;
 	st->invalidates_cwd = 0;
+	st->seccomp_skip_entry = 0;
 }
 
 static void state_free(struct tid_state *t)
@@ -446,26 +452,42 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 	unsigned long *argv = malloc(sizeof(*argv) * (size_t)cap);
 	if (!argv)
 		return -ENOMEM;
+	long page_size = sysconf(_SC_PAGESIZE);
+	if (page_size <= 0)
+		page_size = 4096;
 	int argc = 0;
-	for (; argc < cap; argc++) {
-		unsigned long ptr;
-		if (xyz_mem_read(tid, argv_addr +
-				  (unsigned long)argc * sizeof(unsigned long),
-				  &ptr, sizeof(ptr)) < 0) {
+	while (argc < cap) {
+		unsigned long addr = argv_addr +
+			(unsigned long)argc * sizeof(unsigned long);
+		size_t page_left = (size_t)(page_size -
+			(long)(addr % (unsigned long)page_size));
+		size_t batch = page_left / sizeof(unsigned long);
+		if (batch == 0)
+			batch = 1;
+		if (batch > 64)
+			batch = 64;
+		if (batch > (size_t)(cap - argc))
+			batch = (size_t)(cap - argc);
+		unsigned long tmp[64];
+		if (xyz_mem_read(tid, addr, tmp,
+				  batch * sizeof(unsigned long)) < 0) {
 			free(argv);
 			return -EFAULT;
 		}
-		argv[argc] = ptr;
-		if (ptr == 0)
-			break;
+		for (size_t i = 0; i < batch; i++) {
+			argv[argc] = tmp[i];
+			if (tmp[i] == 0) {
+				*argv_out = argv;
+				*argc_out = argc;
+				return 0;
+			}
+			argc++;
+			if (argc >= cap)
+				break;
+		}
 	}
-	if (argc >= cap) {
-		free(argv);
-		return -E2BIG;
-	}
-	*argv_out = argv;
-	*argc_out = argc;
-	return 0;
+	free(argv);
+	return -E2BIG;
 }
 
 static int is_glibc_loader(const char *interp)
@@ -1114,6 +1136,8 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 		XYZ_DBG("seccomp event after ptrace entry tid=%d id=%d",
 			 (int)tid, (int)st->sc_id);
 	} else {
+		if (g_mode == MODE_PTRACE)
+			g_seccomp_first = 1;
 		if (g_mode != MODE_NESTED)
 			g_mode = MODE_SECCOMP;
 		XYZ_DBG("seccomp event tid=%d nr=%ld",
@@ -1149,6 +1173,9 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 	}
 	if (st->need_exit) {
 		st->in_syscall = 1;
+		/* On seccomp-before-ptrace kernels, the next syscall stop is
+		 * the ptrace entry stop; skip it and wait for the exit stop. */
+		st->seccomp_skip_entry = g_seccomp_first;
 		resume_syscall(tid, 0);
 	} else {
 		clear_pending(st);
@@ -1184,8 +1211,17 @@ static void handle_syscall_ptrace(pid_t tid, struct tid_state *st)
 
 static void handle_syscall_seccomp_exit(pid_t tid, struct tid_state *st)
 {
+	if (st->seccomp_skip_entry) {
+		st->seccomp_skip_entry = 0;
+		XYZ_DBG("seccomp ptrace-entry stop skipped tid=%d", (int)tid);
+		resume_syscall(tid, 0);
+		return;
+	}
 	struct xyz_regs regs;
-	if (xyz_getregs(tid, &regs) == 0 && st->sc_valid)
+	int gr = xyz_getregs(tid, &regs);
+	XYZ_DBG("seccomp exit tid=%d gr=%d valid=%d ret=%ld", (int)tid,
+		 gr, st->sc_valid, gr == 0 ? xyz_regs_ret(&regs) : 0);
+	if (gr == 0 && st->sc_valid)
 		finish_syscall(tid, st, &regs);
 	st->in_syscall = 0;
 	resume_cont(tid, 0);
@@ -1414,7 +1450,8 @@ int xyz_trace_main(pid_t child)
 			ts->in_syscall = (g_mode == MODE_PTRACE) ? 1 : 0;
 			ts->phase = PH_IDLE;
 			ts->in_sigsys = 0;
-			ts->cwd_valid = 0;
+			/* execve does not change the working directory, so the
+			 * guest cwd cache stays valid for the new image. */
 			g_started = 1;
 			if (g_mode == MODE_NESTED)
 				refresh_outer_maps(tid);

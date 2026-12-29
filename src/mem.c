@@ -165,15 +165,13 @@ void xyz_patch_stat(pid_t tid, unsigned long addr, int kind)
 	(void)kind;
 	if (!addr)
 		return;
+	unsigned long long zero = 0;
 #if defined(__x86_64__)
-	unsigned int zero = 0;
-	xyz_mem_write(tid, addr + 28, &zero, sizeof(zero));	/* st_uid */
-	xyz_mem_write(tid, addr + 32, &zero, sizeof(zero));	/* st_gid */
+	/* st_uid @28, st_gid @32 */
+	xyz_mem_write(tid, addr + 28, &zero, sizeof(zero));
 #else
 	/* aarch64 LP64 stat and 32-bit stat64: st_uid @24, st_gid @28. */
-	unsigned int zero = 0;
 	xyz_mem_write(tid, addr + 24, &zero, sizeof(zero));
-	xyz_mem_write(tid, addr + 28, &zero, sizeof(zero));
 #endif
 }
 
@@ -181,9 +179,6 @@ int xyz_patch_statx(pid_t tid, unsigned long addr)
 {
 	if (!addr)
 		return -EFAULT;
-	unsigned int zero = 0;
-	int r = xyz_mem_write(tid, addr + 28, &zero, sizeof(zero));	/* stx_uid */
-	if (r < 0)
-		return r;
-	return xyz_mem_write(tid, addr + 32, &zero, sizeof(zero));	/* stx_gid */
+	unsigned long long zero = 0;	/* stx_uid @28, stx_gid @32 */
+	return xyz_mem_write(tid, addr + 28, &zero, sizeof(zero));
 }

@@ -58,9 +58,67 @@ static int parse_shebang(const char *line, size_t len, char *interp,
 	return 0;
 }
 
+struct exec_cache_entry {
+	int valid;
+	dev_t dev;
+	ino_t ino;
+	off_t size;
+	struct timespec mtime;
+	struct timespec ctime;
+	char path[XYZ_PATH_MAX];
+	int kind;
+	char interp[XYZ_PATH_MAX];
+	char script_arg[XYZ_PATH_MAX];
+};
+
+#define EXEC_CACHE_SIZE 32
+static struct exec_cache_entry g_exec_cache[EXEC_CACHE_SIZE];
+
+static unsigned exec_hash(const char *s)
+{
+	unsigned h = 2166136261u;
+	while (*s) {
+		h ^= (unsigned char)*s++;
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static int copy_out_str(char *dst, size_t cap, const char *src)
+{
+	size_t n = strlen(src);
+	if (n + 1 > cap)
+		return -1;
+	memcpy(dst, src, n + 1);
+	return 0;
+}
+
 int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 		      char *script_arg, size_t script_arg_cap)
 {
+	struct stat sb;
+	if (stat(host_path, &sb) != 0)
+		return 0;
+	struct exec_cache_entry *ce =
+		&g_exec_cache[exec_hash(host_path) % EXEC_CACHE_SIZE];
+	if (ce->valid && ce->dev == sb.st_dev && ce->ino == sb.st_ino &&
+	    ce->size == sb.st_size &&
+	    ce->mtime.tv_sec == sb.st_mtim.tv_sec &&
+	    ce->mtime.tv_nsec == sb.st_mtim.tv_nsec &&
+	    ce->ctime.tv_sec == sb.st_ctim.tv_sec &&
+	    ce->ctime.tv_nsec == sb.st_ctim.tv_nsec &&
+	    strcmp(ce->path, host_path) == 0) {
+		if (ce->kind > 0) {
+			if (copy_out_str(interp, interp_cap, ce->interp) < 0)
+				return 0;
+			if (ce->kind == 1 &&
+			    copy_out_str(script_arg, script_arg_cap,
+					  ce->script_arg) < 0)
+				return 0;
+		}
+		return ce->kind;
+	}
+
 	int fd = open(host_path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return 0;
@@ -139,5 +197,24 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 
 out:
 	close(fd);
+	ce->valid = 1;
+	ce->dev = sb.st_dev;
+	ce->ino = sb.st_ino;
+	ce->size = sb.st_size;
+	ce->mtime = sb.st_mtim;
+	ce->ctime = sb.st_ctim;
+	ce->kind = result;
+	copy_out_str(ce->path, sizeof(ce->path), host_path);
+	if (result > 0) {
+		copy_out_str(ce->interp, sizeof(ce->interp), interp);
+		if (result == 1)
+			copy_out_str(ce->script_arg, sizeof(ce->script_arg),
+				      script_arg);
+		else
+			ce->script_arg[0] = '\0';
+	} else {
+		ce->interp[0] = '\0';
+		ce->script_arg[0] = '\0';
+	}
 	return result;
 }
