@@ -113,6 +113,9 @@ enum xyz_follow {
 	XYZ_FOLLOW_OPEN = 2,		/* follow unless O_NOFOLLOW / O_CREAT|O_EXCL */
 	XYZ_FOLLOW_FLAGS = 3,		/* follow unless AT_SYMLINK_NOFOLLOW */
 	XYZ_FOLLOW_LINKAT = 4,	/* follow if AT_SYMLINK_FOLLOW */
+	XYZ_FOLLOW_AT_FOLLOW = 5,	/* follow if AT_SYMLINK_FOLLOW */
+	XYZ_FOLLOW_INOTIFY = 6,	/* follow unless IN_DONT_FOLLOW */
+	XYZ_FOLLOW_FANOTIFY = 7,	/* follow unless FAN_MARK_DONT_FOLLOW */
 };
 
 enum xyz_post {
@@ -196,6 +199,7 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 
 extern int xyz_systrap_active;
 extern int xyz_mem_self;
+extern pid_t xyz_mem_self_pid;
 extern char xyz_self_exe_host[XYZ_PATH_MAX];
 extern char xyz_self_exe_guest[XYZ_PATH_MAX];
 

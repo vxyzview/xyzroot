@@ -57,6 +57,7 @@
 #endif
 
 #define XYZ_FILTER_MAX 2048
+#define XYZ_FILTER_NR_MAX 1024
 
 int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 			   const struct xyz_ip_range *ranges, int nranges)
@@ -182,9 +183,21 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 		}
 	}
 
+	if (n + 1 > max)
+		return -1;
 	prog[n++] = (struct sock_filter)BPF_STMT(
 		BPF_LD | BPF_W | BPF_ABS,
 		(unsigned int)offsetof(struct seccomp_data, nr));
+#if defined(__x86_64__)
+	/* Reject the x32 ABI: it shares AUDIT_ARCH_X86_64 but uses the
+	 * high syscall-number bit, which would otherwise bypass all rules. */
+	if (n + 2 > max)
+		return -1;
+	prog[n++] = (struct sock_filter)BPF_JUMP(
+		BPF_JMP | BPF_JGE | BPF_K, 0x40000000U, 0, 1);
+	prog[n++] = (struct sock_filter)BPF_STMT(
+		BPF_RET | BPF_K, SECCOMP_RET_KILL);
+#endif
 
 	/*
 	 * Fast-allow the syscalls every process uses to read/write memory,
@@ -299,7 +312,7 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 	 * They still come after fast_allow so read/write/close keep their
 	 * shortest BPF path.
 	 */
-	int seen[XYZ_SC_COUNT];
+	int seen[XYZ_FILTER_NR_MAX];
 	int nseen = 0;
 	{
 		static const enum xyz_sc_id hot_ids[] = {
@@ -379,11 +392,22 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 		prog[n++] = (struct sock_filter)BPF_STMT(
 			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
 #endif
+#ifdef SYS_clone3
+		/* Reject clone3 and let libc fall back to clone(), whose
+		 * CLONE_VFORK path is handled in-process. */
+		if (n + 2 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_clone3,
+			0, 1);
+		prog[n++] = (struct sock_filter)BPF_STMT(
+			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+#endif
 	}
 
-	for (int id = 0; id < XYZ_SC_COUNT; id++) {
-		int nr = xyz_sc_to_nr((enum xyz_sc_id)id);
-		if (nr < 0)
+	for (int nr = 0; nr < XYZ_FILTER_NR_MAX; nr++) {
+		int id = xyz_sc_from_nr(nr);
+		if (id < 0)
 			continue;
 		int dup = 0;
 		for (int j = 0; j < nseen; j++) {
@@ -414,6 +438,8 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 		prog[n++] = (struct sock_filter)BPF_STMT(
 			BPF_RET | BPF_K, action);
 	}
+	if (n + 1 > max)
+		return -1;
 	prog[n++] = (struct sock_filter)BPF_STMT(
 		BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 	return n;

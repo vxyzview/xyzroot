@@ -11,6 +11,7 @@
 #include <sys/uio.h>
 
 int xyz_mem_self = 0;
+pid_t xyz_mem_self_pid;
 
 static int peek_words(pid_t tid, unsigned long addr, void *buf, size_t len)
 {
@@ -75,12 +76,17 @@ int xyz_mem_read(pid_t tid, unsigned long addr, void *buf, size_t len)
 		return 0;
 	if (addr == 0)
 		return -EFAULT;
-	if (xyz_mem_self) {
-		memcpy(buf, (const void *)addr, len);
-		return 0;
-	}
 	struct iovec li = { .iov_base = buf, .iov_len = len };
 	struct iovec ri = { .iov_base = (void *)addr, .iov_len = len };
+	if (xyz_mem_self) {
+		pid_t self = xyz_mem_self_pid > 0 ?
+xyz_mem_self_pid : getpid();
+		ssize_t n;
+		do {
+			n = process_vm_readv(self, &li, 1, &ri, 1, 0);
+		} while (n < 0 && errno == EINTR);
+		return n == (ssize_t)len ? 0 : -EFAULT;
+	}
 	ssize_t n = process_vm_readv(tid, &li, 1, &ri, 1, 0);
 	if (n == (ssize_t)len)
 		return 0;
@@ -93,12 +99,18 @@ int xyz_mem_write(pid_t tid, unsigned long addr, const void *buf, size_t len)
 		return 0;
 	if (addr == 0)
 		return -EFAULT;
-	if (xyz_mem_self) {
-		memcpy((void *)addr, buf, len);
-		return 0;
-	}
 	struct iovec li = { .iov_base = (void *)buf, .iov_len = len };
 	struct iovec ri = { .iov_base = (void *)addr, .iov_len = len };
+	if (xyz_mem_self) {
+		pid_t self = xyz_mem_self_pid > 0 ?
+xyz_mem_self_pid : getpid();
+		ssize_t n;
+		do {
+			n = process_vm_writev(self, &li, 1, &ri, 1, 0);
+		} while (n < 0 && errno == EINTR);
+		return n == (ssize_t)len ?
+0 : -EFAULT;
+	}
 	ssize_t n = process_vm_writev(tid, &li, 1, &ri, 1, 0);
 	if (n == (ssize_t)len)
 		return 0;
@@ -194,6 +206,6 @@ int xyz_patch_statx(pid_t tid, unsigned long addr)
 {
 	if (!addr)
 		return -EFAULT;
-	unsigned long long zero = 0;	/* stx_uid @28, stx_gid @32 */
-	return xyz_mem_write(tid, addr + 28, &zero, sizeof(zero));
+	unsigned long long zero = 0;	/* stx_uid @20, stx_gid @24 */
+	return xyz_mem_write(tid, addr + 20, &zero, sizeof(zero));
 }

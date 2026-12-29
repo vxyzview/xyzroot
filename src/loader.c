@@ -200,6 +200,39 @@ static void unmap_range(unsigned long start, unsigned long end)
 		munmap((void *)start, end - start);
 }
 
+static void unmap_excluding(unsigned long start, unsigned long end,
+			     unsigned long k1s, unsigned long k1e,
+			     unsigned long k2s, unsigned long k2e)
+{
+	if (end <= start)
+		return;
+	if (k1e <= k1s)
+		k1s = k1e = 0;
+	if (k2e <= k2s)
+		k2s = k2e = 0;
+	if (k2s && (!k1s || k2s < k1s)) {
+		unsigned long ts = k1s, te = k1e;
+		k1s = k2s; k1e = k2e;
+		k2s = ts; k2e = te;
+	}
+	unsigned long cur = start;
+	unsigned long keeps[2][2] = {
+		{ k1s, k1e }, { k2s, k2e }
+	};
+	for (int i = 0; i < 2; i++) {
+		unsigned long ks = keeps[i][0], ke = keeps[i][1];
+		if (ke <= cur || ks >= end)
+			continue;
+		if (ks > cur)
+			unmap_range(cur, ks < end ?
+ks : end);
+		if (ke > cur)
+			cur = ke;
+	}
+	if (cur < end)
+		unmap_range(cur, end);
+}
+
 static int same_img_identity(const struct stat *sb)
 {
 	if (!g_img_valid)
@@ -253,6 +286,21 @@ static int resolve_in_guest(const char *path, char *host_out, size_t host_cap)
 	return 0;
 }
 
+static int elf_load_range_valid(const xyz_phdr_t *ph, unsigned long page)
+{
+	if (ph->p_filesz > ph->p_memsz)
+		return 0;
+	if (ph->p_vaddr > ULONG_MAX - ph->p_memsz)
+		return 0;
+	unsigned long end = ph->p_vaddr + ph->p_memsz;
+	if (end > ULONG_MAX - (page - 1))
+		return 0;
+	if (ph->p_filesz > 0 &&
+	    (ph->p_vaddr & (page - 1)) != (ph->p_offset & (page - 1)))
+		return 0;
+	return 1;
+}
+
 static int parse_elf(int fd, struct parsed_elf *pe)
 {
 	xyz_ehdr_t eh;
@@ -289,10 +337,7 @@ static int parse_elf(int fd, struct parsed_elf *pe)
 		xyz_phdr_t *ph = &pe->phdrs[i];
 		if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
 			continue;
-		if (ph->p_filesz > ph->p_memsz ||
-		    (ph->p_filesz > 0 &&
-		     (ph->p_vaddr & (page - 1)) !=
-		     (ph->p_offset & (page - 1))))
+		if (!elf_load_range_valid(ph, page))
 			return -ENOEXEC;
 		unsigned long st = align_down(ph->p_vaddr, page);
 		unsigned long en = align_up(ph->p_vaddr + ph->p_memsz, page);
@@ -355,6 +400,8 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 		const xyz_phdr_t *p = &pe->phdrs[i];
 		if (p->p_type != PT_LOAD || p->p_memsz == 0)
 			continue;
+		if (!elf_load_range_valid(p, page))
+			return -ENOEXEC;
 		int prot = 0;
 		if (p->p_flags & PF_R)
 			prot |= PROT_READ;
@@ -376,7 +423,10 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 		 * allowed and also saves a syscall.
 		 */
 		int need_write = (prot & PROT_WRITE) != 0;
-		int map_prot = need_write ? (PROT_READ | PROT_WRITE) : prot;
+		int need_zero_tail = p->p_memsz > p->p_filesz &&
+			file_end < align_up(file_end, page);
+		int map_prot = (need_write || need_zero_tail) ?
+			(PROT_READ | PROT_WRITE) : prot;
 		if (p->p_filesz > 0) {
 			unsigned long file_map_end = align_up(file_end, page);
 			unsigned long file_off = align_down(p->p_offset, page);
@@ -399,7 +449,8 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 			 * the page boundary.  ld.so's minimal allocator
 			 * starts allocating right after its BSS _end.
 			 */
-			if (need_write && file_map_end > file_end)
+			if ((need_write || need_zero_tail) &&
+			    file_map_end > file_end)
 				memset((void *)(bias + file_end), 0,
 				       file_map_end - file_end);
 			if (p->p_memsz > p->p_filesz) {
@@ -421,7 +472,7 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 						return -errno;
 				}
 			}
-			if (need_write && prot != map_prot &&
+			if (prot != map_prot &&
 			    mprotect((void *)(bias + vpage),
 				     mem_end - vpage, prot) != 0) {
 				XYZ_DBG("map_elf: mprotect addr=%lx len=%lx prot=%x failed errno=%d",
@@ -730,17 +781,10 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 		if (rr < 0)
 			return rr;
 	} else {
-		unmap_range(g_old_main_start, g_old_main_end);
-		unmap_range(g_old_interp_start, g_old_interp_end);
-		g_old_main_start = g_old_main_end = 0;
-		g_old_interp_start = g_old_interp_end = 0;
-		g_img_valid = 0;
 		int mr = map_elf(fd, &pe, &main_elf);
 		close(fd);
 		if (mr < 0)
 			return mr;
-		g_cached_elf = pe;
-		g_cached_loaded = main_elf;
 	}
 
 	struct elf_loaded interp_elf;
@@ -748,11 +792,32 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	memset(&interp_elf, 0, sizeof(interp_elf));
 	if (has_interp_path) {
 		int rc2 = map_elf_path(interp_host, &interp_elf);
-		if (rc2 < 0)
+		if (rc2 < 0) {
+			if (!reuse)
+				unmap_range(main_elf.map_start,
+					     main_elf.map_end);
 			return rc2;
+		}
 		has_interp = 1;
 	}
 
+	if (!reuse) {
+		/* Only drop the old image after every mapping succeeded. */
+		unsigned long iks = has_interp ?
+interp_elf.map_start : 0;
+		unsigned long ike = has_interp ?
+interp_elf.map_end : 0;
+		unmap_excluding(g_old_main_start, g_old_main_end,
+				 main_elf.map_start, main_elf.map_end,
+				 iks, ike);
+		unmap_excluding(g_old_interp_start, g_old_interp_end,
+				 main_elf.map_start, main_elf.map_end,
+				 iks, ike);
+		g_cached_elf = pe;
+		g_cached_loaded = main_elf;
+	}
+
+	g_img_valid = 0;
 	g_old_main_start = main_elf.map_start;
 	g_old_main_end = main_elf.map_end;
 	if (has_interp) {
@@ -805,7 +870,8 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 		rb[i] = (unsigned char)(0x5a ^ i);
 	long gr = xyz_raw3(SYS_getrandom, (long)rb, 16, 0);
 	if (gr != 16) {
-		unsigned long seed = (unsigned long)getpid() ^ stack_base;
+		uint64_t seed = (uint64_t)(unsigned long)getpid() ^
+				 (uint64_t)stack_base;
 		for (int i = 0; i < 16; i++)
 			rb[i] = (unsigned char)(seed >> (i * 3));
 	}

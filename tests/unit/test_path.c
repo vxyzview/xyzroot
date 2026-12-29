@@ -165,6 +165,14 @@ int main(void)
 	snprintf(buf, sizeof(buf), "%s/hello.txt", root);
 	resolve_check("cache cleared", "/", "/cachelink", 1, 0, buf);
 
+	snprintf(buf, sizeof(buf), "%s:/", binddir);
+	if (xyz_bind_add(buf, err, sizeof(err)) < 0) {
+		printf("root bind add failed: %s\n", err);
+		return 1;
+	}
+	snprintf(buf, sizeof(buf), "%s/f", binddir);
+	resolve_check("root bind mapping", "/", "/f", 1, 0, buf);
+
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);
 	if (system(cmd) != 0) {
 		/* best effort cleanup */

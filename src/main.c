@@ -165,10 +165,11 @@ static void run_child(int new_session, const char *cmd, char **guest_argv,
 	 * (it maps to the intended initial guest cwd). */
 	char host_cwd[XYZ_PATH_MAX];
 	char guest_cwd[XYZ_PATH_MAX];
-	if (getcwd(host_cwd, sizeof(host_cwd)) &&
-	    xyz_map_host_to_guest(host_cwd, guest_cwd, sizeof(guest_cwd)) != 0) {
-		/* Failures surface on the first guest exec. */
-		(void)!chdir(xyz_root.host);
+	if (!getcwd(host_cwd, sizeof(host_cwd)) ||
+	    xyz_map_host_to_guest(host_cwd, guest_cwd,
+				   sizeof(guest_cwd)) != 0) {
+		if (chdir(xyz_root.host) != 0)
+			XYZ_DBG("chdir rootfs failed: %s", strerror(errno));
 	}
 
 	if (new_session)

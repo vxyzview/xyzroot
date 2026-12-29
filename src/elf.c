@@ -16,12 +16,38 @@ static int read_full(int fd, void *buf, size_t len, off_t off)
 {
 	size_t done = 0;
 	while (done < len) {
-		ssize_t n = pread(fd, (char *)buf + done, len - done, off + (off_t)done);
-		if (n <= 0)
+		ssize_t n = pread(fd, (char *)buf + done, len - done,
+				   off + (off_t)done);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (n == 0)
 			return -1;
 		done += (size_t)n;
 	}
 	return 0;
+}
+
+/* Read up to len bytes, stopping at EOF.
+Returns bytes read, or -1 on error. */
+static ssize_t pread_prefix(int fd, void *buf, size_t len, off_t off)
+{
+	size_t done = 0;
+	while (done < len) {
+		ssize_t n = pread(fd, (char *)buf + done, len - done,
+				   off + (off_t)done);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (n == 0)
+			break;
+		done += (size_t)n;
+	}
+	return (ssize_t)done;
 }
 
 static int parse_shebang(const char *line, size_t len, char *interp,
@@ -49,9 +75,9 @@ static int parse_shebang(const char *line, size_t len, char *interp,
 	while (a_len > 0 && (line[a_start + a_len - 1] == ' ' ||
 			      line[a_start + a_len - 1] == '\t'))
 		a_len--;
-	if (a_len >= arg_cap)
-		a_len = arg_cap - 1;
 	if (arg && arg_cap) {
+		if (a_len >= arg_cap)
+			a_len = arg_cap - 1;
 		memcpy(arg, line + a_start, a_len);
 		arg[a_len] = '\0';
 	}
@@ -124,8 +150,13 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 		return 0;
 
 	unsigned char hdr[512];
-	ssize_t got = pread(fd, hdr, sizeof(hdr), 0);
+	ssize_t got = pread_prefix(fd, hdr, sizeof(hdr), 0);
+	if (got < 0) {
+		close(fd);
+		return 0;
+	}
 	int result = 0;
+	int io_error = 0;
 
 	if (got >= 2 && hdr[0] == '#' && hdr[1] == '!') {
 		/* The shebang line is bounded by the buffer; that is plenty. */
@@ -180,21 +211,27 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 					off = o32;
 					filesz = s32;
 				}
-				if (filesz == 0 || filesz >= interp_cap)
-					filesz = interp_cap - 1;
-				if (filesz > 0 &&
-				    read_full(fd, interp, (size_t)filesz,
+				if (filesz == 0 || interp_cap == 0 ||
+				    filesz >= interp_cap)
+					break;
+				if (read_full(fd, interp, (size_t)filesz,
 					      (off_t)off) == 0) {
 					interp[filesz] = '\0';
 					result = 2;
+				} else {
+					io_error = 1;
 				}
 				break;
 			}
+		} else {
+			io_error = 1;
 		}
 	}
 
 out:
 	close(fd);
+	if (io_error)
+		return 0;
 	ce->valid = 1;
 	ce->dev = sb.st_dev;
 	ce->ino = sb.st_ino;

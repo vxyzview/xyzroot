@@ -809,7 +809,8 @@ static const struct xyz_sc_info g_sc_info[XYZ_SC_COUNT] = {
 	},
 	[XYZ_SC_execveat] = {
 		.npaths = 1, .path_arg = { 1, -1 }, .dirfd_arg = { 0, -1 },
-		.follow = { XYZ_FOLLOW_YES, 0 }, .is_exec = 1,
+		.follow = { XYZ_FOLLOW_FLAGS, 0 },
+		.flags_arg = { 4, -1 }, .is_exec = 1,
 	},
 	[XYZ_SC_getxattr] = {
 		.npaths = 1, .path_arg = { 0, -1 }, .dirfd_arg = { -1, -1 },
@@ -845,15 +846,18 @@ static const struct xyz_sc_info g_sc_info[XYZ_SC_COUNT] = {
 	},
 	[XYZ_SC_name_to_handle_at] = {
 		.npaths = 1, .path_arg = { 1, -1 }, .dirfd_arg = { 0, -1 },
-		.follow = { XYZ_FOLLOW_YES, 0 },
+		.follow = { XYZ_FOLLOW_AT_FOLLOW, 0 },
+		.flags_arg = { 4, -1 },
 	},
 	[XYZ_SC_inotify_add_watch] = {
 		.npaths = 1, .path_arg = { 1, -1 }, .dirfd_arg = { -1, -1 },
-		.follow = { XYZ_FOLLOW_YES, 0 },
+		.follow = { XYZ_FOLLOW_INOTIFY, 0 },
+		.flags_arg = { 2, -1 },
 	},
 	[XYZ_SC_fanotify_mark] = {
 		.npaths = 1, .path_arg = { 4, -1 }, .dirfd_arg = { 3, -1 },
-		.follow = { XYZ_FOLLOW_YES, 0 },
+		.follow = { XYZ_FOLLOW_FANOTIFY, 0 },
+		.flags_arg = { 1, -1 },
 	},
 	[XYZ_SC_getuid] = { .post = XYZ_POST_RET0 },
 	[XYZ_SC_geteuid] = { .post = XYZ_POST_RET0 },

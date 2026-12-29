@@ -48,12 +48,12 @@ run_guest() {
 		echo "adb shell command failed/timed out with exit code $rc" >&2
 		return 1
 	fi
-	if [ "$quiet" = 1 ] && ! printf '%s\n' "$out" | grep -q '^xyzroot:'; then
+	if [ "$quiet" = 1 ] && ! printf '%s\n' "$out" | grep '^xyzroot:' >/dev/null; then
 		echo "debug logging produced no xyzroot: lines" >&2
 		return 1
 	fi
-	printf '%s\n' "$out" | grep -q '^GUESTTEST_OK$'
-	printf '%s\n' "$out" | grep -q '^XYZROOT_REMOTE_EXIT=0$'
+	printf '%s\n' "$out" | grep '^GUESTTEST_OK$' >/dev/null
+	printf '%s\n' "$out" | grep '^XYZROOT_REMOTE_EXIT=0$' >/dev/null
 }
 
 echo "== in-process systrap (fallback is used automatically if seccomp is unavailable)"

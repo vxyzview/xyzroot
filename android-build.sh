@@ -82,16 +82,30 @@ build_abi() {
 	"$cc" "${flags[@]}" -o "$target" "${sources[@]}"
 
 	# Verify the ELF shape for the selected mode.
-	local type
-	type=$("$readelf" -h "$target" | awk '/Type:/ {print $2}')
+	local hdr segs type
+	if ! hdr=$("$readelf" -h "$target"); then
+		echo "xyzroot: cannot read ELF header of $target" >&2
+		exit 1
+	fi
+	type=$(printf '%s\n' "$hdr" | awk '/Type:/ {print $2}')
+	if ! segs=$("$readelf" -l "$target"); then
+		echo "xyzroot: cannot read ELF program headers of $target" >&2
+		exit 1
+	fi
 	if [ "$static" = "1" ]; then
-		if [ "$type" != "EXEC" ] || "$readelf" -l "$target" | grep -q 'INTERP'; then
+		case "$segs" in
+		*INTERP*)
+			echo "xyzroot: $target is not a static ET_EXEC (type=$type)" >&2
+			exit 1
+			;;
+		esac
+		if [ "$type" != "EXEC" ]; then
 			echo "xyzroot: $target is not a static ET_EXEC (type=$type)" >&2
 			exit 1
 		fi
 	else
 		local interp
-		interp=$("$readelf" -l "$target" | grep 'Requesting program interpreter' || true)
+		interp=$(printf '%s\n' "$segs" | grep 'Requesting program interpreter' || true)
 		if [ -z "$interp" ]; then
 			echo "xyzroot: $target is missing PT_INTERP (not a dynamic Android executable)" >&2
 			exit 1

@@ -225,6 +225,8 @@ int xyz_bind_add(const char *spec, char *err, size_t errcap)
 static int prefix_len(const char *prefix, const char *path)
 {
 	size_t n = strlen(prefix);
+	if (n == 1 && prefix[0] == '/')
+		return 0;
 	if (strncmp(prefix, path, n) != 0)
 		return -1;
 	if (path[n] == '\0' || path[n] == '/')
@@ -252,9 +254,20 @@ static int map_guest_to_host(const char *guest, char *host, size_t cap,
 	int idx = find_bind_for_guest(guest);
 	if (idx >= 0) {
 		const struct xyz_bind *b = &xyz_root.binds[idx];
-		const char *suffix = guest + b->dst_len;
-		if (snprintf(host, cap, "%s%s", b->src, suffix) >= (int)cap)
-			return -ENAMETOOLONG;
+		if (b->dst_len == 1 && b->dst[0] == '/') {
+			if (guest[1] == '\0') {
+				if (copy_string(host, cap, b->src))
+					return -ENAMETOOLONG;
+			} else if (snprintf(host, cap, "%s%s", b->src,
+					    guest) >= (int)cap) {
+				return -ENAMETOOLONG;
+			}
+		} else {
+			const char *suffix = guest + b->dst_len;
+			if (snprintf(host, cap, "%s%s", b->src,
+				     suffix) >= (int)cap)
+				return -ENAMETOOLONG;
+		}
 		if (loc_out)
 			*loc_out = idx;
 		if (passthrough_out)
@@ -263,6 +276,9 @@ static int map_guest_to_host(const char *guest, char *host, size_t cap,
 	}
 	if (strcmp(guest, "/") == 0) {
 		if (copy_string(host, cap, xyz_root.host))
+			return -ENAMETOOLONG;
+	} else if (strcmp(xyz_root.host, "/") == 0) {
+		if (copy_string(host, cap, guest))
 			return -ENAMETOOLONG;
 	} else {
 		if (snprintf(host, cap, "%s%s", xyz_root.host, guest) >= (int)cap)
@@ -585,34 +601,38 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 
 		struct stat st;
 		int lst_rc = lstat(host, &st);
+		if (lst_rc != 0 && *rest != '\0')
+			return -errno;
 		if (lst_rc == 0 && S_ISLNK(st.st_mode)) {
 			char target[XYZ_PATH_MAX];
 			ssize_t n = readlink(host, target, sizeof(target) - 1);
-			if (n > 0) {
-				target[n] = '\0';
-				if (++hops > 40)
-					return -ELOOP;
+			if (n <= 0)
+				return n < 0 ? -errno : -EIO;
+			if ((size_t)n >= sizeof(target) - 1)
+				return -ENAMETOOLONG;
+			target[n] = '\0';
+			if (++hops > 40)
+				return -ELOOP;
 
-				canon_pop(canon);
-				if (target[0] == '/')
-					copy_string(canon, sizeof(canon), "/");
+			canon_pop(canon);
+			if (target[0] == '/')
+				copy_string(canon, sizeof(canon), "/");
 
-				char newtodo[XYZ_PATH_MAX * 2];
-				size_t tlen = strlen(target);
-				size_t rlen = strlen(rest);
-				if (tlen + 1 + rlen >= sizeof(newtodo))
-					return -ENAMETOOLONG;
-				memcpy(newtodo, target, tlen);
-				if (rlen > 0) {
-					newtodo[tlen] = '/';
-					memcpy(newtodo + tlen + 1, rest, rlen);
-					newtodo[tlen + 1 + rlen] = '\0';
-				} else {
-					newtodo[tlen] = '\0';
-				}
-				copy_string(todo, sizeof(todo), newtodo);
-				continue;
+			char newtodo[XYZ_PATH_MAX * 2];
+			size_t tlen = strlen(target);
+			size_t rlen = strlen(rest);
+			if (tlen + 1 + rlen >= sizeof(newtodo))
+				return -ENAMETOOLONG;
+			memcpy(newtodo, target, tlen);
+			if (rlen > 0) {
+				newtodo[tlen] = '/';
+				memcpy(newtodo + tlen + 1, rest, rlen);
+				newtodo[tlen + 1 + rlen] = '\0';
+			} else {
+				newtodo[tlen] = '\0';
 			}
+			copy_string(todo, sizeof(todo), newtodo);
+			continue;
 		} else if (lst_rc == 0 && !S_ISDIR(st.st_mode) &&
 			   *rest != '\0') {
 			/* A regular file component followed by more components:

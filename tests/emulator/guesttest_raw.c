@@ -35,6 +35,7 @@ typedef long s64;
 #define SYS_fchownat 325
 #define SYS_newfstatat 327
 #define SYS_readlinkat 332
+#define SYS_statx 397
 #elif defined(__i386__)
 #define SYS_read 3
 #define SYS_write 4
@@ -55,6 +56,7 @@ typedef long s64;
 #define SYS_fchownat 298
 #define SYS_newfstatat 300
 #define SYS_readlinkat 305
+#define SYS_statx 383
 #else
 #define SYS_read 0
 #define SYS_write 1
@@ -75,6 +77,7 @@ typedef long s64;
 #define SYS_openat 257
 #define SYS_fchownat 260
 #define SYS_execve 59
+#define SYS_statx 332
 #endif
 
 #define AT_FDCWD (-100)
@@ -268,6 +271,12 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	cwd[0] = '\0';
 	s64 cr = sys2(SYS_getcwd, (s64)cwd, (s64)sizeof(cwd));
 	mark("initial getcwd is /", cr > 0 && cwd[0] == '/' && cwd[1] == '\0');
+	cwd[0] = cwd[1] = 'X';
+	cr = sys2(SYS_getcwd, (s64)cwd, 2);
+	mark("getcwd buffer sized for guest path",
+	     cr == 2 && cwd[0] == '/' && cwd[1] == '\0');
+	mark("invalid path pointer returns EFAULT",
+	     openat_raw((const char *)1, O_RDONLY, 0) == -14);
 
 	int n = read_file("/etc/hostname", buf, sizeof(buf));
 	mark("rootfs /etc/hostname is the guest file",
@@ -287,6 +296,20 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 #endif
 	mark("stat reports uid/gid 0", sr == 0 && suid == 0 && sgid == 0);
 
+	unsigned char stx[256];
+	for (int i = 0; i < (int)sizeof(stx); i++)
+		stx[i] = 0;
+	s64 sx = sc6(SYS_statx, AT_FDCWD, (s64)"/etc/hostname", 0,
+		      0x7ff, (s64)stx, 0);
+	u32 xuid, xgid;
+	unsigned short xmode;
+	memcpy(&xuid, stx + 20, 4);
+	memcpy(&xgid, stx + 24, 4);
+	memcpy(&xmode, stx + 28, 2);
+	mark("statx reports uid/gid 0 and mode",
+	     sx == 0 && xuid == 0 && xgid == 0 &&
+	     (xmode & 0170000) == 0100000);
+
 	n = read_file("/linkabs", buf, sizeof(buf));
 	mark("absolute symlink resolves inside the guest root",
 	     n > 0 && memcmp(buf, "xyzroot-guest\n", 14) == 0);
@@ -301,6 +324,20 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 		      (s64)buf, sizeof(buf), 0, 0);
 	mark("readlink /proc/self/exe is the guest path",
 	     rl == 14 && memcmp(buf, "/bin/guesttest", 14) == 0);
+	rl = sc6(SYS_readlinkat, AT_FDCWD, (s64)"/proc/self/exe",
+		 1, 64, 0, 0);
+	mark("invalid readlink buffer returns EFAULT", rl == -14);
+	rl = sc6(SYS_readlinkat, AT_FDCWD, (s64)"/proc/self/exe",
+		 (s64)buf, 0, 0, 0);
+	mark("zero-size readlink returns EINVAL", rl == -22);
+	mark("chdir /proc/self succeeds",
+	     sys1(SYS_chdir, (s64)"/proc/self") == 0);
+	rl = sc6(SYS_readlinkat, AT_FDCWD, (s64)"exe", (s64)buf,
+		 sizeof(buf), 0, 0);
+	mark("relative /proc/self/exe is the guest path",
+	     rl == 14 && memcmp(buf, "/bin/guesttest", 14) == 0);
+	mark("chdir / after proc test succeeds",
+	     sys1(SYS_chdir, (s64)"/") == 0);
 
 	mark("absolute symlink cannot escape the guest root",
 	     openat_raw("/escape", O_RDONLY, 0) < 0);
