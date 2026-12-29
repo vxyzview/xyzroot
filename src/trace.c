@@ -95,6 +95,10 @@ struct tid_state {
 	int invalidates;
 	int invalidates_cwd;
 
+	/* synthetic success: skip the syscall and return synth_value */
+	int synth_ret;
+	long synth_value;
+
 	/* state machines */
 	int in_syscall;	/* PTRACE / SECCOMP exit expected */
 	int seccomp_skip_entry;	/* Linux 4.4: ptrace entry stop follows seccomp */
@@ -185,6 +189,8 @@ static void clear_pending(struct tid_state *st)
 	st->post_size = 0;
 	st->invalidates = 0;
 	st->invalidates_cwd = 0;
+	st->synth_ret = 0;
+	st->synth_value = 0;
 	st->seccomp_skip_entry = 0;
 }
 
@@ -323,6 +329,13 @@ static int write_block_and_build_regs(pid_t tid, struct tid_state *st,
 				       struct xyz_regs *out)
 {
 	*out = st->orig_regs;
+
+	if (st->synth_ret) {
+		/* Skip the syscall and return the synthesized success value. */
+		xyz_regs_set_nr(out, -1);
+		xyz_regs_set_ret(out, st->synth_value);
+		return 0;
+	}
 
 	if (st->force_error && g_mode == MODE_NESTED) {
 		if (st->force_path_arg >= 0) {
@@ -691,6 +704,96 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 /* Interception preparation                                           */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Fast readlink/readlinkat in seccomp mode: resolve the link in the tracer,
+ * write the guest-visible target into the tracee's buffer, and skip the
+ * syscall entirely.  This turns a two-stop syscall (seccomp event + exit stop)
+ * into one stop.  Magic /proc/self and /proc/thread-self links are read from
+ * /proc/<tid>/... so we see the tracee, not the tracer.
+ */
+static int try_synth_readlink(pid_t tid, struct tid_state *st,
+				const struct xyz_regs *regs,
+				const struct xyz_sc_info *info, int id)
+{
+	if (g_mode != MODE_SECCOMP)
+		return 0;
+	if (id != XYZ_SC_readlink && id != XYZ_SC_readlinkat)
+		return 0;
+	unsigned long pptr = xyz_regs_arg(regs, info->path_arg[0]);
+	if (!pptr)
+		return 0;
+	char guest_path[XYZ_PATH_MAX];
+	size_t plen = 0;
+	if (xyz_read_cstr(tid, pptr, guest_path, sizeof(guest_path),
+			   &plen) < 0 || plen == 0)
+		return 0;
+	if (guest_path[plen - 1] == '/')
+		return 0;
+
+	char cwd[XYZ_PATH_MAX];
+	if (id == XYZ_SC_readlinkat && info->dirfd_arg[0] >= 0) {
+		int dirfd = (int)xyz_regs_arg(regs, info->dirfd_arg[0]);
+		if (dirfd == AT_FDCWD) {
+			if (get_guest_cwd(tid, st, cwd, sizeof(cwd)) < 0)
+				return 0;
+		} else {
+			if (get_dirfd_guest(tid, dirfd, cwd, sizeof(cwd)) < 0)
+				return 0;
+		}
+	} else {
+		if (get_guest_cwd(tid, st, cwd, sizeof(cwd)) < 0)
+			return 0;
+	}
+
+	struct xyz_resolved res;
+	if (xyz_resolve(cwd, guest_path, 0, &res) < 0)
+		return 0;
+
+	char host_link[XYZ_PATH_MAX];
+	if (strncmp(guest_path, "/proc/self/", 11) == 0) {
+		if (snprintf(host_link, sizeof(host_link), "/proc/%d/%s",
+			     (int)tid, guest_path + 11) >= (int)sizeof(host_link))
+			return 0;
+	} else if (strncmp(guest_path, "/proc/thread-self/", 18) == 0) {
+		if (snprintf(host_link, sizeof(host_link), "/proc/%d/%s",
+			     (int)tid, guest_path + 18) >= (int)sizeof(host_link))
+			return 0;
+	} else if (res.passthrough) {
+		return 0;
+	} else {
+		if (copy_str(host_link, sizeof(host_link), res.host) < 0)
+			return 0;
+	}
+
+	char target[XYZ_PATH_MAX];
+	ssize_t n = readlink(host_link, target, sizeof(target) - 1);
+	if (n < 0)
+		return 0;
+	target[n] = '\0';
+
+	char guest_target[XYZ_PATH_MAX];
+	if (xyz_map_host_to_guest(target, guest_target,
+				   sizeof(guest_target)) != 0) {
+		if (copy_str(guest_target, sizeof(guest_target), target) < 0)
+			return 0;
+	}
+
+	unsigned long buf = xyz_regs_arg(regs, info->buf_arg);
+	unsigned long bufsiz = xyz_regs_arg(regs, info->readlink_size_arg);
+	if (!buf || bufsiz == 0)
+		return 0;
+	size_t wlen = strlen(guest_target);
+	if (wlen > bufsiz)
+		wlen = bufsiz;
+	if (wlen > 0 &&
+	    xyz_mem_write(tid, buf, guest_target, wlen) < 0)
+		return 0;
+
+	st->synth_ret = 1;
+	st->synth_value = (long)wlen;
+	return 1;
+}
+
 static int prepare_syscall(pid_t tid, struct tid_state *st,
 			    const struct xyz_regs *regs)
 {
@@ -715,6 +818,12 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 
 	if (st->invalidates)
 		xyz_cache_clear();
+
+	if (try_synth_readlink(tid, st, regs, info, id)) {
+		st->modified = 1;
+		st->need_exit = 0;
+		return 1;
+	}
 
 	switch (info->post) {
 	case XYZ_POST_STAT:

@@ -28,6 +28,7 @@ typedef long s64;
 #define SYS_getegid 108
 #define SYS_getuid 102
 #define SYS_newfstatat 262
+#define SYS_readlinkat 267
 #define SYS_exit_group 231
 #define SYS_openat 257
 #define SYS_fchownat 260
@@ -181,6 +182,11 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	n = read_file("/linkabs", buf, sizeof(buf));
 	mark("absolute symlink resolves inside the guest root",
 	     n > 0 && memcmp(buf, "xyzroot-guest\n", 14) == 0);
+
+	s64 rl = sc6(SYS_readlinkat, AT_FDCWD, (s64)"/proc/self/exe",
+		      (s64)buf, sizeof(buf), 0, 0);
+	mark("readlink /proc/self/exe is the guest path",
+	     rl == 14 && memcmp(buf, "/bin/guesttest", 14) == 0);
 
 	mark("absolute symlink cannot escape the guest root",
 	     openat_raw("/escape", O_RDONLY, 0) < 0);

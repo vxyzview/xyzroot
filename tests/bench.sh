@@ -163,7 +163,7 @@ BENCH_FAILURES=0
 run_workload() { # workload label
 	local wl=$1 desc=$2
 	echo
-	echo "== $wl: $desc ($RUNS runs, total ms)"
+	echo "== $wl: $desc ($RUNS runs, ms/run, ratio vs native)"
 	local base=-1
 	for eng in "${engines[@]}"; do
 		local t
@@ -176,9 +176,11 @@ run_workload() { # workload label
 			base=$t
 		fi
 		[ "$base" -lt 1 ] && base=1
-		local ratio
+		local ratio avg
 		ratio=$(awk -v e="$t" -v n="$base" 'BEGIN { printf "%.2f", e / n }')
-		printf '%-20s %8d ms  x%-6s\n' "$(engine_label "$eng")" "$t" "$ratio"
+		avg=$(awk -v t="$t" -v r="$RUNS" 'BEGIN { printf "%.2f", t / r }')
+		printf '%-20s %8s ms/run  x%-6s (total %d ms)\n' \
+			"$(engine_label "$eng")" "$avg" "$ratio" "$t"
 	done
 }
 
