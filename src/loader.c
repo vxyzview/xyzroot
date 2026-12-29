@@ -416,6 +416,21 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 	return 0;
 }
 
+static void dump_maps_for(const char *needle)
+{
+	if (!xyz_debug || !needle || !needle[0])
+		return;
+	FILE *f = fopen("/proc/self/maps", "r");
+	if (!f)
+		return;
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, needle))
+			xyz_log("prejump map: %s", line);
+	}
+	fclose(f);
+}
+
 static int copy_string_to_stack(const char *src, unsigned long *top,
 				 unsigned long stack_base, char **out)
 {
@@ -568,6 +583,7 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	rc = map_elf(cur_host, &main_elf);
 	if (rc < 0)
 		return rc;
+	dump_maps_for("busybox");
 
 	struct elf_loaded interp_elf;
 	int has_interp = 0;
