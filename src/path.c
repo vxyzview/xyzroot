@@ -37,7 +37,8 @@ static int copy_string(char *dst, size_t cap, const char *src)
 	size_t n = strlen(src);
 	if (n + 1 > cap)
 		return -ENAMETOOLONG;
-	memcpy(dst, src, n + 1);
+	/* src can point inside dst (e.g. xyz_resolve advancing `rest`). */
+	memmove(dst, src, n + 1);
 	return 0;
 }
 
