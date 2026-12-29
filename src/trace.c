@@ -2074,7 +2074,6 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 {
 	(void)sig;
 	(void)si;
-	XYZ_DBG("systrap: sigsys");
 	unsigned long guest_tls = xyz_tls_get();
 	xyz_tls_set(g_engine_tls);
 	pid_t me = (pid_t)xyz_raw_syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
