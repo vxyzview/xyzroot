@@ -331,15 +331,19 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 				close(fd);
 				return err;
 			}
+			/*
+			 * Like the kernel's padzero(): everything after
+			 * p_filesz in the last file-backed page must be
+			 * zero, including the bytes between p_memsz and
+			 * the page boundary.  ld.so's minimal allocator
+			 * starts allocating right after its BSS _end.
+			 */
+			if (file_map_end > file_end)
+				memset((void *)(bias + file_end), 0,
+				       file_map_end - file_end);
 			if (p->p_memsz > p->p_filesz) {
 				unsigned long zero_end =
 					p->p_vaddr + p->p_memsz;
-				unsigned long in_page_end =
-					file_map_end < zero_end ?
-					file_map_end : zero_end;
-				if (in_page_end > file_end)
-					memset((void *)(bias + file_end), 0,
-					       in_page_end - file_end);
 				unsigned long anon_start = file_map_end;
 				unsigned long anon_end =
 					align_up(zero_end, page);
