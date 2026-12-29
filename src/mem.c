@@ -26,7 +26,7 @@ static int peek_words(pid_t tid, unsigned long addr, void *buf, size_t len)
 		errno = 0;
 		long val = ptrace(PTRACE_PEEKDATA, tid, (void *)base, NULL);
 		if (val == -1 && errno != 0)
-			return -errno;
+			return -EFAULT;
 		unsigned char bytes[sizeof(long)];
 		memcpy(bytes, &val, sizeof(bytes));
 		size_t n = word - off;
@@ -57,14 +57,14 @@ static int poke_words(pid_t tid, unsigned long addr, const void *buf, size_t len
 			errno = 0;
 			long old = ptrace(PTRACE_PEEKDATA, tid, (void *)base, NULL);
 			if (old == -1 && errno != 0)
-				return -errno;
+				return -EFAULT;
 			memcpy(bytes, &old, sizeof(bytes));
 		}
 		memcpy(bytes + off, in + done, n);
 		long val;
 		memcpy(&val, bytes, sizeof(val));
 		if (ptrace(PTRACE_POKEDATA, tid, (void *)base, (void *)val) < 0)
-			return -errno;
+			return -EFAULT;
 		done += n;
 	}
 	return 0;

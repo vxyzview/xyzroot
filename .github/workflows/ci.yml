@@ -48,8 +48,6 @@ jobs:
           build/host/test_path
 
       - name: Integration tests (in-process seccomp/SIGSYS systrap, default)
-        env:
-          XYZROOT_DEBUG: "1"
         run: XYZROOT_EXPECT_SYSTRAP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
       - name: Integration tests (PTRACE_SEIZE seccomp fallback)

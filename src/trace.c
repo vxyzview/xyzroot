@@ -1949,7 +1949,6 @@ static int systrap_handle(void *ucp, pid_t tid)
 	 * value 0), so the vfork parent is never left sleeping on an exec
 	 * that we perform in-process. */
 	int nr = (int)xyz_regs_nr(&regs);
-	XYZ_DBG("systrap: enter nr=%d", nr);
 	if (nr == SYS_clone) {
 		unsigned long flags = xyz_regs_arg(&regs, 0);
 		if (flags & CLONE_VFORK) {
