@@ -16,6 +16,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Probe unprivileged namespaces (diagnostic)
+        continue-on-error: true
+        run: |
+          set +e
+          uname -r
+          id
+          sysctl kernel.unprivileged_userns_clone 2>/dev/null
+          sysctl kernel.apparmor_restrict_unprivileged_userns 2>/dev/null
+          unshare --user --map-root-user true; echo "unshare_user=$?"
+          unshare --user --map-root-user --mount true; echo "unshare_user_mount=$?"
+          unshare --user --map-root-user --mount sh -c 'mkdir -p /tmp/nsprobe-src /tmp/nsprobe-dst; mount --bind /tmp/nsprobe-src /tmp/nsprobe-dst; echo bind_rc=$?; mountpoint /tmp/nsprobe-dst' 2>&1; echo "unshare_bind_outer=$?"
+          unshare --user --map-root-user --mount sh -c 'mkdir -p /tmp/nsprobe-src /tmp/nsprobe-dst; mount -t tmpfs tmpfs /tmp/nsprobe-dst; echo tmpfs_rc=$?' 2>&1; echo "unshare_tmpfs_outer=$?"
+
       - name: Install test dependencies
         run: |
           sudo apt-get update
