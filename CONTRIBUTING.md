@@ -98,10 +98,10 @@ Update `README.md` when behavior or compatibility changes.
 5.
 Make sure no generated build artifacts are committed (`build/` is ignored).
 6.
-By contributing you agree your changes are licensed under the project's triple license (Apache-2.0 OR MIT OR GPL-3.0-only).
+By contributing you agree your changes are licensed under the project's triple license (Apache-2.0 OR MIT OR GPL-3.0-or-later).
 
 ## License
 
 By contributing, you agree that your contributions are licensed under the
 project's triple license: your choice of [Apache-2.0](LICENSE-APACHE),
-[MIT](LICENSE-MIT), or [GPL-3.0-only](LICENSE-GPL-3.0).
+[MIT](LICENSE-MIT), or [GPL-3.0-or-later](LICENSE-GPL-3.0).

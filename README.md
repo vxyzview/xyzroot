@@ -5,7 +5,7 @@
 xyzroot runs a real Linux rootfs inside an ordinary Android app — no root, no unlocked bootloader, no custom ROM. It is a clean-room implementation: no code from proot, tawcroot or proot-distro, and it is not a fork of any of them.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/vxyzview/xyzroot/ci.yml?branch=main&label=CI)](https://github.com/vxyzview/xyzroot/actions/workflows/ci.yml)
-[![License: Apache-2.0 OR MIT OR GPL-3.0-only](https://img.shields.io/badge/License-Apache--2.0%20OR%20MIT%20OR%20GPL--3.0--only-blue.svg)](LICENSE)
+[![License: Apache-2.0 OR MIT OR GPL-3.0-or-later](https://img.shields.io/badge/License-Apache--2.0%20OR%20MIT%20OR%20GPL--3.0--or--later-blue.svg)](LICENSE)
 [![C23](https://img.shields.io/badge/Language-C23-blue.svg)](#build)
 [![Android API 26+](https://img.shields.io/badge/Android-API%2026%2B-3DDC84.svg)](#supported-platforms)
 
@@ -240,5 +240,5 @@ engine's minimum target is API 26; xyzterm's current `minSdk` is 29.
 
 ## License
 
-xyzroot is triple-licensed under your choice of **Apache-2.0**, **MIT**, or **GPL-3.0-only**.
+xyzroot is triple-licensed under your choice of **Apache-2.0**, **MIT**, or **GPL-3.0-or-later**.
 See [LICENSE](LICENSE), [LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT) and [LICENSE-GPL-3.0](LICENSE-GPL-3.0).
