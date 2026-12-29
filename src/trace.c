@@ -1979,15 +1979,56 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	xyz_tls_set(guest_tls);
 }
 
+/*
+ * Android's bionic linker installs a SIGSYS handler for its own seccomp
+ * diagnostics.  It is not an outer sandbox; ignore it when deciding whether
+ * the nested compatibility path is needed.  A handler installed by an outer
+ * sandbox (for example another xyzroot or an app's seccomp handler) lives
+ * outside the system linker/libc mappings.
+ */
+static int system_sigsys_handler(void *p)
+{
+	FILE *f = fopen("/proc/self/maps", "r");
+	if (!f)
+		return 0;
+	char line[1024];
+	unsigned long a = (unsigned long)p;
+	int system = 0;
+	while (fgets(line, sizeof(line), f)) {
+		unsigned long st = 0, en = 0;
+		if (sscanf(line, "%lx-%lx", &st, &en) != 2)
+			continue;
+		if (a < st || a >= en)
+			continue;
+		if (xyz_debug)
+			XYZ_DBG("systrap: existing handler map: %s", line);
+		if (strstr(line, "/system/bin/linker") ||
+		    strstr(line, "/system/lib") ||
+		    strstr(line, "/apex/"))
+			system = 1;
+		break;
+	}
+	fclose(f);
+	return system;
+}
+
 int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 {
-	if (getenv("XYZROOT_NO_SYSTRAP") || getenv("XYZROOT_NO_SECCOMP"))
+	if (getenv("XYZROOT_NO_SYSTRAP") || getenv("XYZROOT_NO_SECCOMP")) {
+		XYZ_DBG("systrap: disabled by environment");
 		return -1;
+	}
 	struct sigaction old_sa;
 	if (sigaction(SIGSYS, NULL, &old_sa) == 0 &&
 	    old_sa.sa_handler != SIG_DFL &&
-	    old_sa.sa_handler != SIG_IGN)
-		return -1;
+	    old_sa.sa_handler != SIG_IGN) {
+		int sys = system_sigsys_handler((void *)old_sa.sa_sigaction);
+		XYZ_DBG("systrap: existing SIGSYS handler %p flags=%x system=%d",
+			 (void *)old_sa.sa_sigaction,
+			 (unsigned)old_sa.sa_flags, sys);
+		if (!sys)
+			return -1;
+	}
 
 #if defined(__x86_64__)
 	xyz_use_fsgsbase = detect_fsgsbase();
@@ -1998,12 +2039,14 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	g_restore_regs = 0;
 
 	if (capture_exec_ranges() < 0) {
+		XYZ_DBG("systrap: cannot capture executable mappings");
 		xyz_mem_self = 0;
 		g_mode = MODE_PTRACE;
 		return -1;
 	}
 	int hr = setup_systrap_handler();
 	if (hr < 0) {
+		XYZ_DBG("systrap: cannot install SIGSYS handler: %d", hr);
 		xyz_mem_self = 0;
 		g_mode = MODE_PTRACE;
 		return -1;
@@ -2030,6 +2073,7 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	int lr = xyz_loader_prepare(res.host, cmd, guest_argv, environ,
 				     &entry, &sp);
 	if (lr == -EEXIST || lr == -ENOSYS) {
+		XYZ_DBG("systrap: loader fallback (%d)", lr);
 		systrap_restore_handler();
 		xyz_mem_self = 0;
 		g_mode = MODE_PTRACE;
@@ -2042,12 +2086,15 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	int fr = xyz_filter_install_mode(1, g_exec_ranges,
 					  g_exec_range_count);
 	if (fr < 0) {
+		XYZ_DBG("systrap: filter install failed (%d)", fr);
 		systrap_restore_handler();
 		xyz_mem_self = 0;
 		g_mode = MODE_PTRACE;
 		g_started = 0;
 		return -1;
 	}
+	XYZ_DBG("systrap: jumping entry=%lx sp=%lx (ranges=%d)",
+		 entry, sp, g_exec_range_count);
 
 	xyz_systrap_active = 1;
 	g_started = 1;

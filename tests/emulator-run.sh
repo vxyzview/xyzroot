@@ -57,10 +57,14 @@ run_guest() {
 }
 
 echo "== in-process systrap (fallback is used automatically if seccomp is unavailable)"
+DEBUG_PREFIX=""
+if [ "${XYZROOT_RUN_DEBUG:-0}" = "1" ]; then
+	DEBUG_PREFIX="XYZROOT_DEBUG=1 "
+fi
 if [ "$ABI" = x86_64 ]; then
-	run_guest "XYZROOT_EXPECT_SYSTRAP=1"
+	run_guest "${DEBUG_PREFIX}XYZROOT_EXPECT_SYSTRAP=1"
 else
-	run_guest ""
+	run_guest "$DEBUG_PREFIX"
 fi
 echo "== PTRACE_SEIZE seccomp fallback"
 run_guest "XYZROOT_NO_SYSTRAP=1"

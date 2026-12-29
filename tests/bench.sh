@@ -126,7 +126,7 @@ NATIVE_PATH_SCRIPT="i=0; while [ \$i -lt 200 ]; do cat '$ROOT/etc/hostname' > '$
 REDIR_SCRIPT='i=0; while [ $i -lt 1000 ]; do : < /etc/hostname; i=$((i+1)); done'
 NATIVE_REDIR_SCRIPT="i=0; while [ \$i -lt 1000 ]; do : < '$ROOT/etc/hostname'; i=\$((i+1)); done"
 FIND_SCRIPT='i=0; while [ $i -lt 10 ]; do find /etc/tree -type f > /tmp/out; i=$((i+1)); done'
-NATIVE_FIND_SCRIPT="i=0; while [ \$i -lt 10 ]; do '$ROOT/bin/busybox' find '$ROOT/etc/tree' -type f > '$ROOT/tmp/out'; i=\$((i+1)); done"
+NATIVE_FIND_SCRIPT="i=0; while [ \$i -lt 10 ]; do find '$ROOT/etc/tree' -type f > '$ROOT/tmp/out'; i=\$((i+1)); done"
 
 CHROOT_PREFIX=()
 CHROOT_OK=0

@@ -367,16 +367,31 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 		unsigned long mem_end = align_up(p->p_vaddr + p->p_memsz, page);
 		unsigned long file_end = p->p_vaddr + p->p_filesz;
 
+		/*
+		 * Read-only/executable segments are mapped with their final
+		 * protections directly.  Mapping them writable first and then
+		 * calling mprotect(PROT_EXEC) is rejected by Android SELinux
+		 * (execmod) for app/shell data files, while a direct
+		 * PROT_READ|PROT_EXEC mmap (what the dynamic linker does) is
+		 * allowed and also saves a syscall.
+		 */
+		int need_write = (prot & PROT_WRITE) != 0;
+		int map_prot = need_write ? (PROT_READ | PROT_WRITE) : prot;
 		if (p->p_filesz > 0) {
 			unsigned long file_map_end = align_up(file_end, page);
 			unsigned long file_off = align_down(p->p_offset, page);
 			void *m = mmap((void *)(bias + vpage),
 					file_map_end - vpage,
-					PROT_READ | PROT_WRITE,
+					map_prot,
 					MAP_PRIVATE | MAP_FIXED | MAP_NORESERVE,
 					fd, (off_t)file_off);
-			if (m == MAP_FAILED)
+			if (m == MAP_FAILED) {
+				XYZ_DBG("map_elf: file mmap vaddr=%lx len=%lx prot=%x failed errno=%d",
+					 bias + vpage,
+					 file_map_end - vpage, prot,
+					 errno);
 				return -errno;
+			}
 			/*
 			 * Like the kernel's padzero(): everything after
 			 * p_filesz in the last file-backed page must be
@@ -384,7 +399,7 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 			 * the page boundary.  ld.so's minimal allocator
 			 * starts allocating right after its BSS _end.
 			 */
-			if (file_map_end > file_end)
+			if (need_write && file_map_end > file_end)
 				memset((void *)(bias + file_end), 0,
 				       file_map_end - file_end);
 			if (p->p_memsz > p->p_filesz) {
@@ -397,7 +412,7 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 					void *a = mmap(
 						(void *)(bias + anon_start),
 						anon_end - anon_start,
-						PROT_READ | PROT_WRITE,
+						map_prot,
 						MAP_PRIVATE |
 						MAP_ANONYMOUS |
 						MAP_FIXED | MAP_NORESERVE,
@@ -406,21 +421,32 @@ static int map_elf(int fd, const struct parsed_elf *pe, struct elf_loaded *out)
 						return -errno;
 				}
 			}
+			if (need_write && prot != map_prot &&
+			    mprotect((void *)(bias + vpage),
+				     mem_end - vpage, prot) != 0) {
+				XYZ_DBG("map_elf: mprotect addr=%lx len=%lx prot=%x failed errno=%d",
+					 bias + vpage, mem_end - vpage,
+					 prot, errno);
+				return -errno;
+			}
 		} else {
 			void *a = mmap((void *)(bias + vpage),
 					mem_end - vpage,
-					PROT_READ | PROT_WRITE,
+					map_prot,
 					MAP_PRIVATE | MAP_ANONYMOUS |
 					MAP_FIXED | MAP_NORESERVE,
 					-1, 0);
-			if (a == MAP_FAILED)
+			if (a == MAP_FAILED) {
+				XYZ_DBG("map_elf: anon mmap vaddr=%lx len=%lx prot=%x failed errno=%d",
+					 bias + vpage, mem_end - vpage,
+					 map_prot, errno);
+				return -errno;
+			}
+			if (map_prot != prot &&
+			    mprotect((void *)(bias + vpage),
+				     mem_end - vpage, prot) != 0)
 				return -errno;
 		}
-		/* The mappings above are already PROT_READ|PROT_WRITE. */
-		if (prot != (PROT_READ | PROT_WRITE) &&
-		    mprotect((void *)(bias + vpage), mem_end - vpage,
-			     prot) != 0)
-			return -errno;
 	}
 
 	unsigned long phdr_addr = 0;
