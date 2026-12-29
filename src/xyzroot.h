@@ -204,6 +204,7 @@ extern char xyz_self_exe_host[XYZ_PATH_MAX];
 extern char xyz_self_exe_guest[XYZ_PATH_MAX];
 
 int xyz_try_systrap_main(const char *cmd, char **guest_argv);
+int xyz_stop_other_threads(void);
 void xyz_systrap_restore_mask(void);
 int xyz_loader_prepare(const char *host_path, const char *guest_path,
 			char *const argv[], char *const envp[],

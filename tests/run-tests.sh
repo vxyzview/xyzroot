@@ -44,6 +44,7 @@ $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/dy
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/sigreset" "$HERE/fixtures/sigreset.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/mtexec" "$HERE/fixtures/mtexec.c" || exit 2
 HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
 	HAVE_STATIC_PIE=1
@@ -75,6 +76,7 @@ cp "$FIX/dyntest" "$ROOT/bin/dyntest"
 cp "$FIX/threadtest" "$ROOT/bin/threadtest"
 cp "$FIX/dirtest" "$ROOT/bin/dirtest"
 cp "$FIX/sigreset" "$ROOT/bin/sigreset"
+cp "$FIX/mtexec" "$ROOT/bin/mtexec"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 
 # Copy every shared library the dynamic fixtures need, at the same paths
@@ -98,6 +100,7 @@ copy_deps "$FIX/dyntest"
 copy_deps "$FIX/dirtest"
 copy_deps "$FIX/threadtest"
 copy_deps "$FIX/sigreset"
+copy_deps "$FIX/mtexec"
 
 OUTFILE="$WORK/out"
 ERRFILE="$WORK/err"
@@ -276,6 +279,9 @@ expect_contains "relative dynamic exec cwd" "dyn cwd=/bin" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/sigreset
 expect_eq "exec resets caught signal handlers" "sigreset-ok" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/mtexec
+expect_eq "multithreaded exec replaces all threads" "mtexec-ok" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/sh -c 'i=0; while [ $i -lt 10 ]; do /bin/sh -c "echo reuse-$i" || exit 1; i=$((i+1)); done'
 expect_eq "repeated same-binary exec" $'reuse-0

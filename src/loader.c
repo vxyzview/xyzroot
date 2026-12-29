@@ -829,6 +829,9 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 
 	struct elf_loaded main_elf;
 	if (reuse) {
+		int sr = xyz_stop_other_threads();
+		if (sr < 0)
+			return sr;
 		main_elf = g_cached_loaded;
 		int rr = reset_elf_writable(&g_cached_elf, main_elf.bias);
 		if (rr < 0)
@@ -852,6 +855,16 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 			return rc2;
 		}
 		has_interp = 1;
+	}
+	if (!reuse) {
+		int sr = xyz_stop_other_threads();
+		if (sr < 0) {
+			unmap_range(main_elf.map_start, main_elf.map_end);
+			if (has_interp)
+				unmap_range(interp_elf.map_start,
+					     interp_elf.map_end);
+			return sr;
+		}
 	}
 
 	if (!reuse) {

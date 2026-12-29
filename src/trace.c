@@ -18,6 +18,7 @@
 #include "xyzroot.h"
 #include "arch.h"
 
+#include <dirent.h>
 #include <elf.h>
 #include <limits.h>
 #include <sched.h>
@@ -160,6 +161,7 @@ static int g_systrap_lock;
 static pid_t g_systrap_lock_owner;
 static unsigned char g_guest_sig_dirty[65];
 static stack_t g_systrap_ss;
+static volatile sig_atomic_t g_exec_in_progress;
 static struct sigaction g_saved_sigsys;
 static int g_have_saved_sigsys;
 static unsigned long g_st_argv[1024];
@@ -2163,6 +2165,128 @@ static int systrap_handle(void *ucp, pid_t tid)
 	return 0;
 }
 
+static void __attribute__((no_stack_protector))
+systrap_exit_thread(int sig)
+{
+	(void)sig;
+	xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
+	__builtin_unreachable();
+}
+
+static int task_tids(pid_t *out, int cap)
+{
+	DIR *d = opendir("/proc/self/task");
+	if (!d)
+		return -1;
+	int n = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9')
+			continue;
+		if (n < cap)
+			out[n] = (pid_t)atoi(de->d_name);
+		n++;
+	}
+	closedir(d);
+	return n;
+}
+
+static int thread_sigblk(pid_t tid, unsigned long long *mask)
+{
+	char path[64];
+	char line[256];
+	snprintf(path, sizeof(path), "/proc/self/task/%d/status", (int)tid);
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return -1;
+	int ok = -1;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "SigBlk:", 7) == 0) {
+			*mask = strtoull(line + 7, NULL, 16);
+			ok = 0;
+			break;
+		}
+	}
+	fclose(f);
+	return ok;
+}
+
+int xyz_stop_other_threads(void)
+{
+	pid_t tids[256];
+	int n = task_tids(tids, 256);
+	if (n <= 1)
+		return 0;
+	if (n > 256)
+		return -EAGAIN;
+	pid_t self_tid = (pid_t)xyz_raw_syscall(SYS_gettid,
+						0, 0, 0, 0, 0, 0);
+	unsigned long long blocked[256];
+	for (int i = 0; i < n; i++) {
+		if (tids[i] == self_tid)
+			blocked[i] = 0;
+		else if (thread_sigblk(tids[i], &blocked[i]) != 0)
+			return -EAGAIN;
+	}
+	int kill_sig = -1;
+	for (int sig = 64; sig >= 32; sig--) {
+		int ok = 1;
+		for (int i = 0; i < n; i++) {
+			if (tids[i] != self_tid &&
+			    (blocked[i] & (1ULL << (sig - 1)))) {
+				ok = 0;
+				break;
+			}
+		}
+		if (ok) {
+			kill_sig = sig;
+			break;
+		}
+	}
+	if (kill_sig < 0)
+		return -EAGAIN;
+	struct sigaction sa;
+	struct sigaction old;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = systrap_exit_thread;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(kill_sig, &sa, &old) != 0)
+		return -EAGAIN;
+	pid_t self_pid = getpid();
+	__atomic_store_n(&g_exec_in_progress, 1, __ATOMIC_RELEASE);
+	struct timespec settle = { 0, 1000000 };
+	xyz_raw_syscall(SYS_nanosleep, (long)&settle,
+			 0, 0, 0, 0, 0);
+	int remaining = n;
+	for (int attempt = 0; attempt < 500 && remaining > 1; attempt++) {
+		int nn = task_tids(tids, 256);
+		if (nn <= 1 || nn > 256) {
+			remaining = nn;
+			break;
+		}
+		remaining = nn;
+		for (int i = 0; i < nn; i++) {
+			if (tids[i] == self_tid)
+				continue;
+			xyz_raw_syscall(SYS_tgkill, (long)self_pid,
+					 (long)tids[i], kill_sig,
+					 0, 0, 0);
+		}
+		struct timespec ts = { 0, 1000000 };
+		xyz_raw_syscall(SYS_nanosleep, (long)&ts,
+				 0, 0, 0, 0, 0);
+	}
+	__atomic_store_n(&g_exec_in_progress, 0, __ATOMIC_RELEASE);
+	struct sigaction d;
+	memset(&d, 0, sizeof(d));
+	d.sa_handler = (old.sa_handler == SIG_IGN) ?
+SIG_IGN : SIG_DFL;
+	sigemptyset(&d.sa_mask);
+	sigaction(kill_sig, &d, NULL);
+	return remaining > 1 ?
+-EAGAIN : 0;
+}
+
 static void reset_guest_signals(void)
 {
 	for (int sig = 1; sig < (int)sizeof(g_guest_sig_dirty); sig++) {
@@ -2200,6 +2324,8 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
 	while (__atomic_exchange_n(&g_systrap_lock, 1,
 				    __ATOMIC_ACQUIRE) != 0) {
+		if (__atomic_load_n(&g_exec_in_progress, __ATOMIC_ACQUIRE))
+			xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
 		__asm__ __volatile__("" ::: "memory");
 	}
 	g_systrap_lock_owner = me;
@@ -2351,6 +2477,11 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	(void)cmd;
 	(void)guest_argv;
 	return -1;
+}
+
+int xyz_stop_other_threads(void)
+{
+	return 0;
 }
 
 #endif
