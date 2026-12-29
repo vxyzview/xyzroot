@@ -53,7 +53,7 @@ files describe the engine process.
 See [README.md](README.md#compatibility-notes-and-limits).
 - In the default 64-bit systrap mode the guest shares the engine process.
 A guest can therefore observe the engine's memory mappings; this is expected.
-- On 32-bit ABIs (`armeabi-v7a`, `x86`) the ptrace engine is used.
+- 32-bit ARM (`armeabi-v7a`) uses the in-process systrap engine with ptrace fallback; 32-bit x86 (`x86`/i386) uses the ptrace engine.
 
 ## Hardening notes
 

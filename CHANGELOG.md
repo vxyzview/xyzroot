@@ -9,11 +9,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- In-process `SECCOMP_RET_TRAP` + `SIGSYS` execution mode (zero ptrace) on x86_64 and aarch64.
+- In-process `SECCOMP_RET_TRAP` + `SIGSYS` execution mode (zero ptrace) on x86_64, aarch64 and arm32 (`armeabi-v7a`), with native ARM32 host tests and benchmarks.
 - In-process ELF loader supporting ET_EXEC, ET_DYN, static PIE, PT_INTERP and `#!` chains.
 - Native aarch64 GitHub Actions runner and benchmarks.
 - Six benchmark workloads, including the compiled `benchprobe` fixture.
-- Full Android emulator matrix for every supported API level and both x86_64/x86, plus debug logging and fallback modes.
+- Full Android emulator matrix for every supported API level and both x86_64/x86, plus debug logging and fallback modes; x86_64 default mode asserts `TracerPid: 0` on every emulator.
 - ASan/UBSan CI job.
 - MIT License and GitHub community health files.
 
@@ -23,10 +23,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Android dynamic engine keeps SysV `DT_HASH` for Android 5.x linker compatibility.
 - Same-file static execs reuse read-only code pages, cache parsed ELF metadata, reset writable segments with `madvise(MADV_DONTNEED)` and reuse two guest stacks; x86_64 uses FSGSBASE TLS switching when available.
 - Filter fast-allows common non-intercepted syscalls.
-- Fixed overlapping `memcpy` in path resolution, loader error handling, and aarch64 syscall-skip handling.
+- Fixed overlapping `memcpy` in path resolution, loader error handling, aarch64 syscall-skip handling, Android bionic-linker SIGSYS detection, and SELinux-safe executable segment mapping.
 
 ### Known limitations
 
-- 32-bit ABIs still use the ptrace fallback.
+- 32-bit x86 (`x86`/i386) still uses the ptrace fallback; 32-bit ARM uses systrap.
 - Native and chroot remain faster on path-heavy workloads; xyzroot cannot beat native while preserving full syscall interception.
 - tawcroot has no runnable aarch64 host build.

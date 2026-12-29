@@ -15,7 +15,8 @@ xyzroot runs a real Linux rootfs inside an ordinary Android app — no root, no 
 
 Android apps cannot call `chroot(2)` or mount a rootfs. xyzroot gives a guest its own virtual root by resolving paths in userspace, while keeping the guest a normal process on the device.
 
-On **x86_64 and aarch64**, the default path uses **no ptrace at all**: the engine loads the guest image in-process, installs a `SECCOMP_RET_TRAP` filter, and handles intercepted syscalls in its own `SIGSYS` handler. The ptrace engine remains as a fallback for 32-bit ABIs, nested sandboxes, filter-install failure, and debugging.
+On **x86_64, aarch64 and arm32 (`armeabi-v7a`)**, the default path uses **no ptrace at all**: the engine loads the guest image in-process, installs a `SECCOMP_RET_TRAP` filter, and handles intercepted syscalls in its own `SIGSYS` handler.
+The ptrace engine remains as a fallback for 32-bit x86, nested sandboxes, filter-install failure, and debugging.
 
 ## Highlights
 
@@ -26,7 +27,7 @@ On **x86_64 and aarch64**, the default path uses **no ptrace at all**: the engin
 - **Exec** — `#!` scripts, `PT_INTERP` dynamic ELF, static PIE, static ET_EXEC, and `argv[0]` preservation.
 - **Four Android ABIs** — `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`.
 - **Android 8.0 (API 26) minimum**.
-- **Zero-ptrace default on 64-bit ABIs** (`TracerPid: 0` is asserted in CI).
+- **Zero-ptrace default on x86_64, aarch64 and arm32** (`TracerPid: 0` is asserted in CI, including on Android x86_64 emulators).
 - **Fast benchmarked paths** — beating the other intercepting sandbox on path-heavy workloads (see [Performance](#performance)).
 
 ## Quick start
@@ -83,7 +84,8 @@ Debugging environment:
 - `XYZROOT_NO_SYSTRAP=1` — force `PTRACE_SEIZE` + seccomp-`RET_TRACE`.
 - `XYZROOT_DEBUG=1` — verbose engine tracing.
 
-On 32-bit ABIs (`armeabi-v7a`, `x86`) the ptrace engine is always used.
+On 32-bit **x86** (`x86`/i386) the ptrace engine is used.
+32-bit **ARM** (`armeabi-v7a`) uses the in-process systrap engine and falls back to ptrace if needed; ARM32 is also tested natively via AArch32 compatibility on the arm64 runner.
 
 ## Architecture
 
@@ -109,20 +111,22 @@ seccomp-BPF filter (installed in the engine process)
 
 | Target | Status |
 | --- | --- |
-| Android `arm64-v8a` / `aarch64` | supported; built and native aarch64 Linux host tested (no arm64 emulator runner in CI) |
-| Android `x86_64` | supported; emulator-tested API 26–36 |
-| Android `armeabi-v7a` / `arm` | supported via ptrace fallback; build-tested |
+| Android `arm64-v8a` / `aarch64` | supported; native aarch64 Linux host tested; Android build verified (no arm64 Android emulator runner in CI) |
+| Android `x86_64` | supported; emulator-tested API 26–36 in all modes |
+| Android `armeabi-v7a` / `arm` | supported with in-process systrap (ptrace fallback); host arm32 tested via AArch32 compatibility; Android build verified |
 | Android `x86` / `i386` | supported via ptrace fallback; emulator-tested API 26–29 |
-| Android API level | **26 minimum**; API 26–36 (`x86_64`), API 26–29 (`x86`) |
-| Linux host build | `x86_64` and `aarch64` tested |
+| Android API level | **26 minimum**; API 26–36 (`x86_64`), API 26–29 (`x86`); API 21–25 fail on missing API-26 bionic symbols |
+| Linux host build | `x86_64`, `aarch64`, and 32-bit ARM (AArch32 compatibility) tested |
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. The latest green run is [52577066729](https://github.com/vxyzview/xyzroot/actions/runs/52577066729) (commit `6e92e96`, 21 jobs):
+All tests and benchmarks run in GitHub Actions. The latest green run is [52594526052](https://github.com/vxyzview/xyzroot/actions/runs/52594526052) (commit `341ba3f`, 22 jobs):
 
 - Host x86_64 and aarch64: unit tests; **49/49** systrap; **48/48** `PTRACE_SEIZE` fallback; **48/48** pure ptrace; `TracerPid: 0` asserted.
+- Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
 - Sanitizers: ASan+UBSan unit tests; ASan+UBSan **48/48** on both ptrace modes; UBSan **49/49** on systrap.
-- Android emulators: every supported API level (`x86_64` API 26–36, `x86` API 26–29) in all three execution modes plus `XYZROOT_DEBUG=1`.
+- Android x86_64 emulators: **every API level 26–36**, each in default systrap (`TracerPid: 0`), `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1` and `XYZROOT_DEBUG=1`.
+- Android x86 emulators: **API 26–29**, each in all four modes.
 - Android/bionic x86_64 static build on the Linux kernel: **49/49** systrap, **48/48** forced ptrace.
 - Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
 - Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
@@ -132,20 +136,45 @@ Only compilation was checked on the local aarch64 workspace; runtime verificatio
 
 ## Performance
 
-Raw 20-run medians from the latest benchmark run ([52577066729](https://github.com/vxyzview/xyzroot/actions/runs/52577066729)):
+Raw 20-run medians from the latest green run ([52594526052](https://github.com/vxyzview/xyzroot/actions/runs/52594526052)), using `tests/bench.sh <xyzroot-binary> 20`:
 
-| Workload (host x86_64) | native | chroot | proot | tawcroot | xyzroot |
+**Host x86_64**
+
+| Workload | native | chroot | proot | tawcroot | xyzroot |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| startup | 2 | 7 | 5 | 3 | 3 |
-| syscalls | 8 | 12 | 10 | 7 | 7 |
-| paths | 79 | 79 | 241 | 147.5 | 120.5 |
-| redirects | 6 | 10 | 70 | 10 | 7 |
-| find | 8 | 10 | 22 | 8 | 9 |
-| probe | 3 | 8 | 25 | 6 | 4 |
+| startup | 3 | 10 | 7 | 4 | 4 |
+| syscalls | 9 | 15 | 12 | 9 | 9 |
+| paths | 282 | 314 | 1332.5 | 599.5 | 578.5 |
+| redirects | 11 | 17 | 220.5 | 23 | 14 |
+| find | 11 | 21.5 | 67.5 | 18.5 | 20.5 |
+| probe | 5 | 12 | 73 | 12 | 9 |
 
-On host x86_64 xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads (`paths`, `redirects`, `probe`). On aarch64 it matches native on startup and the syscall loop, beats chroot on redirects, and is 1.38–1.46× native on the remaining path workloads. It does **not** beat native or chroot on path-heavy work: every intercepted syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return. Bionic x86_64 results vary by a few milliseconds between runs; raw output is in the CI logs.
+**Host aarch64**
 
-32-bit ABIs still use the ptrace fallback and have no native 32-bit benchmark runner.
+| Workload | native | chroot | proot | xyzroot |
+| --- | ---: | ---: | ---: | ---: |
+| startup | 4 | 12 | 8 | 4 |
+| syscalls | 12 | 18 | 15 | 11 |
+| paths | 166.5 | 158.5 | 548 | 221.5 |
+| redirects | 10 | 16 | 188 | 12 |
+| find | 12 | 18 | 49 | 18 |
+| probe | 5 | 13 | 59 | 7.5 |
+
+**Host arm32 (AArch32 compatibility on the arm64 runner; `bench.sh` prints `arch=aarch64` because `uname -m` is the host)**
+
+| Workload | native | chroot | xyzroot |
+| --- | ---: | ---: | ---: |
+| startup | 3 | 11 | 4 |
+| syscalls | 16 | 22 | 15 |
+| paths | 163 | 156.5 | 200 |
+| redirects | 11 | 17 | 13 |
+| find | 13 | 19 | 9 |
+| probe | 5 | 13 | 8 |
+
+xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads where all comparable sandboxes exist, and it beats `chroot` on `redirects` and `probe` on x86_64/aarch64 in this run.
+It does **not** beat native or chroot on pure path-heavy work: every intercepted path syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return.
+tawcroot has no runnable aarch64 host build and no 32-bit ABIs.
+32-bit x86 still uses the ptrace fallback; 32-bit ARM has systrap and is benchmarked above.
 
 ## Compatibility notes and limits
 

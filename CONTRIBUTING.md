@@ -68,7 +68,7 @@ TAWCROOT=/path/to/tawcroot tests/bench.sh "$PWD/build/host/xyzroot" 20
 
 The CI workflow in `.github/workflows/ci.yml` runs:
 
-- host x86_64 and aarch64 tests and benchmarks;
+- host x86_64, aarch64 and 32-bit ARM (AArch32 compatibility) tests and benchmarks;
 - ASan + UBSan unit and ptrace tests, UBSan systrap tests;
 - all four Android ABI builds (dynamic, debug, static);
 - Android x86_64 emulators for API 26–36 and x86 emulators for API 26–29, all modes plus debug logging;

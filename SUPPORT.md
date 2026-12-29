@@ -24,7 +24,7 @@ Use [private vulnerability reporting](https://github.com/vxyzview/xyzroot/securi
 ## Supported scope
 
 xyzroot targets Android API 26+ (`arm64-v8a`, `armeabi-v7a`, `x86`,
-`x86_64`) and Linux host builds on x86_64 and aarch64.
+`x86_64`) and Linux host builds on x86_64, aarch64 and 32-bit ARM (AArch32 compatibility).
 Android API < 26 is
 not supported.
 The shipping target for xyzterm is `arm64-v8a`.
