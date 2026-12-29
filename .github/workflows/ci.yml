@@ -315,11 +315,6 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { api-level: 21, arch: x86_64 }
-          - { api-level: 22, arch: x86_64 }
-          - { api-level: 23, arch: x86_64 }
-          - { api-level: 24, arch: x86_64 }
-          - { api-level: 25, arch: x86_64 }
           - { api-level: 26, arch: x86_64 }
           - { api-level: 27, arch: x86_64 }
           - { api-level: 28, arch: x86_64 }
@@ -331,8 +326,9 @@ jobs:
           - { api-level: 34, arch: x86_64 }
           - { api-level: 35, arch: x86_64 }
           - { api-level: 36, arch: x86_64 }
-          - { api-level: 21, arch: x86 }
           - { api-level: 26, arch: x86 }
+          - { api-level: 27, arch: x86 }
+          - { api-level: 28, arch: x86 }
           - { api-level: 29, arch: x86 }
     steps:
       - name: Configure git

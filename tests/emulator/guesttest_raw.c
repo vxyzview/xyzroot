@@ -300,11 +300,18 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 		}
 		sys1(SYS_close, g_pipe[1]);
 		char pbuf[64];
-		s64 rn = sys3(SYS_read, g_pipe[0], (s64)pbuf, sizeof(pbuf));
+		s64 rn = 0;
+		while (rn < 28) {
+			s64 got = sys3(SYS_read, g_pipe[0],
+					(s64)(pbuf + rn), sizeof(pbuf) - rn);
+			if (got <= 0)
+				break;
+			rn += got;
+		}
 		int status = 0;
 		s64 wr = sc6(SYS_wait4, pid, (s64)&status, 0, 0, 0, 0);
 		mark("fork+exec child output",
-		     rn > 0 && memcmp(pbuf, "child argv0=child arg=child\n", 28) == 0);
+		     rn == 28 && memcmp(pbuf, "child argv0=child arg=child\n", 28) == 0);
 		mark("fork+exec child exit status",
 		     wr == pid && (status & 0x7f) == 0 &&
 		     ((status >> 8) & 0xff) == 42);
