@@ -1973,15 +1973,6 @@ static int systrap_handle(void *ucp, pid_t tid)
 		return 0;
 	}
 #endif
-#ifdef SYS_clone3
-	if (nr == SYS_clone3) {
-		/* Let libc fall back to clone(), whose CLONE_VFORK path
-		 * is converted into a fork-like clone above. */
-		XYZ_DBG("systrap: clone3 -> ENOSYS");
-		xyz_uc_set_ret(ucp, -ENOSYS);
-		return 0;
-	}
-#endif
 
 	int handled = prepare_syscall(tid, st, &regs);
 	if (!handled) {

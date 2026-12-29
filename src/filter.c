@@ -393,15 +393,17 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
 #endif
 #ifdef SYS_clone3
-		/* Reject clone3 and let libc fall back to clone(), whose
-		 * CLONE_VFORK path is handled in-process. */
+		/* Reject clone3 with ENOSYS and let libc fall back to clone(),
+		 * whose CLONE_VFORK path is handled in-process.  Do not use
+		 * RET_TRAP here: pthread_create can call clone3 while SIGSYS is
+		 * blocked, and a blocked seccomp SIGSYS kills the process. */
 		if (n + 2 > max)
 			return -1;
 		prog[n++] = (struct sock_filter)BPF_JUMP(
 			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_clone3,
 			0, 1);
 		prog[n++] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+			BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
 #endif
 	}
 
