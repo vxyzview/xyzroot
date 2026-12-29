@@ -317,6 +317,13 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 		unsigned long vpage = align_down(p->p_vaddr, page);
 		unsigned long mem_end = align_up(p->p_vaddr + p->p_memsz, page);
 		unsigned long file_end = p->p_vaddr + p->p_filesz;
+		if (xyz_debug)
+			xyz_log("map dump: vaddr=%lx memsz=%lx filesz=%lx off=%lx flags=%x prot=%x",
+				 (unsigned long)p->p_vaddr,
+				 (unsigned long)p->p_memsz,
+				 (unsigned long)p->p_filesz,
+				 (unsigned long)p->p_offset,
+				 (unsigned int)p->p_flags, prot);
 
 		if (p->p_filesz > 0) {
 			unsigned long file_map_end = align_up(file_end, page);
@@ -378,6 +385,10 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 			close(fd);
 			return err;
 		}
+		if (xyz_debug)
+			xyz_log("map done: base=%lx len=%lx prot=%x",
+				 (unsigned long)(bias + vpage),
+				 (unsigned long)(mem_end - vpage), prot);
 	}
 
 	close(fd);
