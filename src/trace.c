@@ -1813,8 +1813,17 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 	if (sig == SIGSYS && is_seccomp_siginfo(tid)) {
 		XYZ_DBG("nested SIGSYS tid=%d sc_valid=%d phase=%d", (int)tid, st->sc_valid, st->phase);
 		if (g_mode == MODE_NESTED) {
+			int prepared_here = 0;
+			if (!st->sc_valid) {
+				/* Seccomp ran before the ptrace entry stop. */
+				struct xyz_regs entry_regs;
+				if (xyz_getregs(tid, &entry_regs) == 0 &&
+				    prepare_syscall(tid, st, &entry_regs) >= 0)
+					prepared_here = 1;
+			}
 			if (st->sc_valid &&
-			    (st->phase == PH_ENTRY ||
+			    (prepared_here ||
+			     st->phase == PH_ENTRY ||
 			     st->phase == PH_WAIT_SIGSYS)) {
 				struct xyz_regs mod;
 				if (write_block_and_build_regs(tid, st,

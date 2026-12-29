@@ -538,10 +538,72 @@ static int map_elf_path(const char *host_path, struct elf_loaded *out)
 }
 
 /*
- * Reuse the read-only code pages of an already-loaded static ET_EXEC image.
- * All writable PT_LOAD segments are reset to their file contents (and zero
- * BSS), then their permissions are restored.
+ * Reuse of a static ET_EXEC image remaps every read-only PT_LOAD segment
+ * from the file, so guest writes or munmap() calls cannot persist into the
+ * next exec.  All writable PT_LOAD segments are reset to their file contents
+ * (and zero BSS), then their permissions are restored.
  */
+static int remap_elf_readonly(int fd, const struct parsed_elf *pe,
+			       unsigned long bias)
+{
+	unsigned long page = page_size();
+	for (int i = 0; i < pe->phnum; i++) {
+		const xyz_phdr_t *p = &pe->phdrs[i];
+		if (p->p_type != PT_LOAD || p->p_memsz == 0 ||
+		    (p->p_flags & PF_W))
+			continue;
+		if (!elf_load_range_valid(p, page))
+			return -ENOEXEC;
+		int prot = 0;
+		if (p->p_flags & PF_R)
+			prot |= PROT_READ;
+		if (p->p_flags & PF_W)
+			prot |= PROT_WRITE;
+		if (p->p_flags & PF_X)
+			prot |= PROT_EXEC;
+		unsigned long vpage = align_down(p->p_vaddr, page);
+		unsigned long file_end = p->p_vaddr + p->p_filesz;
+		unsigned long file_map_end = align_up(file_end, page);
+		unsigned long mem_end = align_up(p->p_vaddr + p->p_memsz,
+						  page);
+		int need_zero_tail = p->p_filesz > 0 &&
+			p->p_memsz > p->p_filesz &&
+			file_end < file_map_end;
+		int map_prot = need_zero_tail ?
+			(PROT_READ | PROT_WRITE) : prot;
+		if (p->p_filesz > 0) {
+			unsigned long file_off = align_down(p->p_offset, page);
+			void *m = mmap((void *)(bias + vpage),
+					file_map_end - vpage, map_prot,
+					MAP_PRIVATE | MAP_FIXED, fd,
+					(off_t)file_off);
+			if (m == MAP_FAILED)
+				return -errno;
+		}
+		if (need_zero_tail)
+			memset((void *)(bias + file_end), 0,
+			       file_map_end - file_end);
+		if (p->p_memsz > p->p_filesz) {
+			unsigned long anon_start = p->p_filesz > 0 ?
+				file_map_end : vpage;
+			if (anon_start < mem_end) {
+				void *a = mmap((void *)(bias + anon_start),
+						mem_end - anon_start,
+						map_prot,
+						MAP_PRIVATE | MAP_ANONYMOUS |
+						MAP_FIXED, -1, 0);
+				if (a == MAP_FAILED)
+					return -errno;
+			}
+		}
+		if (prot != map_prot &&
+		    mprotect((void *)(bias + vpage), mem_end - vpage,
+			     prot) != 0)
+			return -errno;
+	}
+	return 0;
+}
+
 static int reset_elf_writable(const struct parsed_elf *pe, unsigned long bias)
 {
 	unsigned long page = page_size();
@@ -828,12 +890,20 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	}
 
 	struct elf_loaded main_elf;
+	memset(&main_elf, 0, sizeof(main_elf));
 	if (reuse) {
 		int sr = xyz_stop_other_threads();
 		if (sr < 0)
 			return sr;
+		fd = open(cur_host, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			return -errno;
 		main_elf = g_cached_loaded;
-		int rr = reset_elf_writable(&g_cached_elf, main_elf.bias);
+		int rr = remap_elf_readonly(fd, &g_cached_elf,
+					     main_elf.bias);
+		if (rr == 0)
+			rr = reset_elf_writable(&g_cached_elf, main_elf.bias);
+		close(fd);
 		if (rr < 0)
 			return rr;
 	} else {

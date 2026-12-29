@@ -49,6 +49,10 @@ HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
 	HAVE_STATIC_PIE=1
 fi
+HAVE_STATIC_BIN=0
+if $CC -static -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/textmod" "$HERE/fixtures/textmod.c" 2>/dev/null; then
+	HAVE_STATIC_BIN=1
+fi
 
 # ---- assemble the guest rootfs --------------------------------------
 cp "$BUSYBOX" "$ROOT/bin/busybox"
@@ -78,6 +82,7 @@ cp "$FIX/dirtest" "$ROOT/bin/dirtest"
 cp "$FIX/sigreset" "$ROOT/bin/sigreset"
 cp "$FIX/mtexec" "$ROOT/bin/mtexec"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
+[ "$HAVE_STATIC_BIN" = 1 ] && cp "$FIX/textmod" "$ROOT/bin/textmod"
 
 # Copy every shared library the dynamic fixtures need, at the same paths
 # inside the guest, so PT_INTERP and ld.so find them.
@@ -279,6 +284,11 @@ expect_contains "relative dynamic exec cwd" "dyn cwd=/bin" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/sigreset
 expect_eq "exec resets caught signal handlers" "sigreset-ok" "$OUT"
+
+if [ "$HAVE_STATIC_BIN" = 1 ]; then
+	run_engine -r "$ROOT" -- /bin/textmod
+	expect_eq "exec restores modified static text" "textmod=7" "$OUT"
+fi
 
 run_engine -r "$ROOT" -- /bin/mtexec
 expect_eq "multithreaded exec replaces all threads" "mtexec-ok" "$OUT"
