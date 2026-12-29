@@ -120,14 +120,14 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52625483032](https://github.com/vxyzview/xyzroot/actions/runs/52625483032) (commit `92a8f36`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52634274993](https://github.com/vxyzview/xyzroot/actions/runs/52634274993) (commit `5c64c23`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
-- Host x86_64 and aarch64: unit tests; **49/49** systrap; **48/48** `PTRACE_SEIZE` fallback; **48/48** pure ptrace; `TracerPid: 0` asserted.
+- Host x86_64 and aarch64: unit tests; **55/55** systrap; **54/54** `PTRACE_SEIZE` fallback; **54/54** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
-- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **48/48** on both ptrace modes; UBSan **49/49** on systrap.
+- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **54/54** on both ptrace modes; UBSan **55/55** on systrap.
 - Android x86_64 emulators: **every API level 26–36**, each in default systrap (`TracerPid: 0`), `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1` and `XYZROOT_DEBUG=1`.
 - Android x86 emulators: **API 26–29**, each in all four modes.
-- Android/bionic x86_64 static build on the Linux kernel: **49/49** systrap, **48/48** forced ptrace.
+- Android/bionic x86_64 static build on the Linux kernel: **55/55** systrap, **54/54** forced ptrace.
 - Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
 - Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
 - All builds use `-Wall -Wextra -Werror -Wdeprecated-declarations`.
@@ -136,40 +136,40 @@ Only compilation was checked on the local aarch64 workspace; runtime verificatio
 
 ## Performance
 
-Raw 20-run medians from the latest full green run ([52625483032](https://github.com/vxyzview/xyzroot/actions/runs/52625483032)), using `tests/bench.sh <xyzroot-binary> 20`:
+Raw 20-run medians from the latest full green run ([52634274993](https://github.com/vxyzview/xyzroot/actions/runs/52634274993)), using `tests/bench.sh <xyzroot-binary> 20`:
 
 **Host x86_64**
 
 | Workload | native | chroot | proot | tawcroot | xyzroot |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| startup | 2 | 7 | 5 | 3 | 3 |
-| syscalls | 8 | 12 | 10 | 7 | 7 |
-| paths | 80 | 79.5 | 242.5 | 146 | 118 |
-| redirects | 6 | 10 | 68 | 10 | 7 |
-| find | 6 | 10 | 22 | 8 | 10 |
-| probe | 3 | 8 | 25 | 6 | 5 |
+| startup | 3 | 10 | 7 | 4 | 4 |
+| syscalls | 8 | 13 | 10 | 7 | 7 |
+| paths | 133.5 | 133.5 | 618 | 241 | 221.5 |
+| redirects | 10 | 15 | 204.5 | 20 | 13 |
+| find | 10 | 15 | 53.5 | 19 | 17 |
+| probe | 4 | 11 | 67 | 11 | 10 |
 
 **Host aarch64**
 
 | Workload | native | chroot | proot | xyzroot |
 | --- | ---: | ---: | ---: | ---: |
 | startup | 3 | 11 | 7 | 4 |
-| syscalls | 12 | 18 | 14 | 11 |
-| paths | 158.5 | 156.5 | 543 | 213.5 |
-| redirects | 9 | 15 | 191 | 12 |
-| find | 12 | 17.5 | 48 | 19 |
-| probe | 4 | 12 | 59 | 9 |
+| syscalls | 11.5 | 17 | 14 | 11 |
+| paths | 164 | 160 | 550.5 | 239 |
+| redirects | 10 | 16 | 193 | 13 |
+| find | 12 | 17 | 49 | 19 |
+| probe | 4 | 12 | 60 | 9 |
 
 **Host arm32 (AArch32 compatibility on the arm64 runner; `bench.sh` prints `arch=aarch64` because `uname -m` is the host)**
 
 | Workload | native | chroot | xyzroot |
 | --- | ---: | ---: | ---: |
-| startup | 3 | 12 | 4 |
-| syscalls | 16 | 22 | 15 |
-| paths | 168.5 | 167.5 | 210 |
-| redirects | 11 | 17 | 14 |
-| find | 13 | 19 | 20 |
-| probe | 5 | 13 | 9 |
+| startup | 3 | 10.5 | 4 |
+| syscalls | 16 | 21 | 14 |
+| paths | 142 | 141 | 199.5 |
+| redirects | 10 | 16 | 13 |
+| find | 11 | 16.5 | 18 |
+| probe | 4 | 11 | 8.5 |
 
 xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads where all comparable sandboxes exist, and it beats `chroot` on `redirects` and `probe` on x86_64/aarch64 in this run.
 It does **not** beat native or chroot on pure path-heavy work: every intercepted path syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return.
@@ -182,7 +182,7 @@ tawcroot has no runnable aarch64 host build and no 32-bit ABIs.
 - **Engine ABI must match the rootfs ABI.** Use the arm64 engine with an arm64 rootfs, x86 with x86, etc.
 - **Identity is always fake root.** `setuid(1000)` is accepted but later `getuid()` still reports `0`; daemons that verify a privilege drop may behave differently.
 - **`/proc` is mostly passthrough.** `readlink` results and `getcwd` are rewritten to guest paths (`/proc/self/exe`, `/proc/self/cwd`), but `/proc/self/maps`, `mountinfo` and similar files still show host paths.
-- **In-process exec semantics.** On 64-bit ABIs, `execve` loads the new image in the same process. The engine's `SIGSYS` handler remains installed, and guest-installed signal dispositions/alternate stacks are not reset exactly like a kernel `execve`. `/proc/self/cmdline`, `/proc/self/status` and `/proc/self/maps` describe the engine process.
+- **In-process exec semantics.** On 64-bit ABIs, `execve` loads the new image in the same process. Sibling threads are stopped, caught signal handlers are reset to their default dispositions, and static read-only segments are remapped from the file on reuse. The engine's `SIGSYS` handler remains installed. `/proc/self/cmdline`, `/proc/self/status` and `/proc/self/maps` describe the engine process.
 - **SysV IPC** is not brokered; the guest sees the app's kernel IPC namespace and Android's seccomp policy.
 - **Hardlinks** are real kernel hardlinks; the tawcroot `tawcroot:link:` token format is not interpreted.
 - **`chroot(2)`** is not virtualized.
