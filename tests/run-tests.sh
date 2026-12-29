@@ -12,7 +12,7 @@ ENGINE=${1:?usage: run-tests.sh <xyzroot binary>}
 ENGINE=$(cd "$(dirname "$ENGINE")" && pwd)/$(basename "$ENGINE")
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT_SRC=$(cd "$HERE/.." && pwd)
-CC=${CC:-cc}
+CC=${CC:-clang}
 
 BUSYBOX=${BUSYBOX:-}
 if [ -z "$BUSYBOX" ]; then
@@ -40,11 +40,11 @@ ok() { PASS=$((PASS + 1)); printf 'ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
 
 # ---- build fixture programs ------------------------------------------
-$CC -O2 -o "$FIX/dyntest" "$HERE/fixtures/dyntest.c" || exit 2
-$CC -O2 -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
-$CC -O2 -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -o "$FIX/dyntest" "$HERE/fixtures/dyntest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
 HAVE_STATIC_PIE=0
-if $CC -static-pie -O2 -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
+if $CC -static-pie -O2 -Wall -Wextra -Werror -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
 	HAVE_STATIC_PIE=1
 fi
 

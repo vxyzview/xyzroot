@@ -7,10 +7,12 @@
 #
 # Android builds are produced by android-build.sh into
 # build/android/jniLibs/<abi>/libxyzroot.so.
-CC      ?= cc
-CFLAGS  ?= -O3 -g -std=gnu11 -Wall -Wextra -Werror \
+# Clang/LLVM is the supported toolchain; override CC/LDFLAGS on the make
+# command line only for debugging.
+CC      = clang
+CFLAGS  ?= -O3 -g -std=gnu23 -Wall -Wextra -Werror \
            -fno-strict-aliasing -fno-omit-frame-pointer
-LDFLAGS ?=
+LDFLAGS = -fuse-ld=lld
 SRC     := $(sort $(wildcard src/*.c))
 HDR     := $(wildcard src/*.h)
 HOST_OUT := build/host/xyzroot

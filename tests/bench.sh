@@ -31,6 +31,7 @@ if [ -z "$BUSYBOX" ]; then
 	done
 fi
 [ -n "$BUSYBOX" ] || { echo "bench.sh: set BUSYBOX=..." >&2; exit 2; }
+echo "bench.sh: arch=$(uname -m) runs=$RUNS" >&2
 
 PROOT=${PROOT:-$(command -v proot || true)}
 TAWCROOT=${TAWCROOT:-}

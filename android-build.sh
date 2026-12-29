@@ -60,7 +60,7 @@ build_abi() {
 	[ "$static" = "1" ] && mode="static"
 	echo "  [$abi] ($mode) -> $target"
 
-	local flags=(-O2 -std=gnu11 -Wall -Wextra -Werror
+	local flags=(-O3 -std=gnu23 -Wall -Wextra -Werror
 		-fno-strict-aliasing -fno-omit-frame-pointer
 		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s)
 	if [ "$static" = "1" ]; then
