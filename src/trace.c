@@ -665,16 +665,7 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 			       unsigned long argv_arg)
 {
 	if (access(res->host, X_OK) != 0)
-		return 0;
-
-	char interp[XYZ_PATH_MAX];
-	char script_arg[XYZ_PATH_MAX];
-	interp[0] = '\0';
-	script_arg[0] = '\0';
-	int kind = xyz_inspect_exec(res->host, interp, sizeof(interp),
-				     script_arg, sizeof(script_arg));
-	if (kind <= 0)
-		return 0;
+		return -errno;
 
 	unsigned long *orig_argv = NULL;
 	int orig_argc = 0;
@@ -683,46 +674,125 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 	if (ra < 0)
 		return ra;
 
-	char interp_cwd[XYZ_PATH_MAX];
-	if (interp[0] == '/')
-		copy_str(interp_cwd, sizeof(interp_cwd), "/");
-	else
-		copy_str(interp_cwd, sizeof(interp_cwd), cwd);
-	struct xyz_resolved ires;
-	int ir = xyz_resolve(interp_cwd, interp, 1, &ires);
-	if (ir < 0)
-		return ir;
+	char layer_interp[4][XYZ_PATH_MAX];
+	char layer_arg[4][XYZ_PATH_MAX];
+	int layer_has_arg[4];
+	int depth = 0;
+	char cur_host[XYZ_PATH_MAX];
+	char cur_guest[XYZ_PATH_MAX];
+	copy_str(cur_host, sizeof(cur_host), res->host);
+	copy_str(cur_guest, sizeof(cur_guest), guest_path);
 
-	int glibc = kind == 2 && is_glibc_loader(interp);
-	XYZ_DBG("  exec inspect kind=%d interp='%s' glibc=%d", kind, interp, glibc);
+	int final_kind = 0;
+	char final_interp[XYZ_PATH_MAX];
+	final_interp[0] = '\0';
+	for (;;) {
+		char it[XYZ_PATH_MAX];
+		char sa[XYZ_PATH_MAX];
+		it[0] = '\0';
+		sa[0] = '\0';
+		int kind = xyz_inspect_exec(cur_host, it, sizeof(it),
+					     sa, sizeof(sa));
+		if (kind <= 0) {
+			if (depth == 0)
+				return 0;
+			break;
+		}
+		if (kind == 1) {
+			if (depth >= 4 || it[0] == '\0')
+				return -ELOOP;
+			copy_str(layer_interp[depth], sizeof(layer_interp[0]), it);
+			copy_str(layer_arg[depth], sizeof(layer_arg[0]), sa);
+			layer_has_arg[depth] = sa[0] != '\0';
+			depth++;
+			char interp_cwd[XYZ_PATH_MAX];
+			if (it[0] == '/')
+				copy_str(interp_cwd, sizeof(interp_cwd), "/");
+			else
+				copy_str(interp_cwd, sizeof(interp_cwd), cwd);
+			struct xyz_resolved ires;
+			int ir = xyz_resolve(interp_cwd, it, 1, &ires);
+			if (ir < 0)
+				return ir;
+			if (access(ires.host, X_OK) != 0)
+				return -errno;
+			copy_str(cur_host, sizeof(cur_host), ires.host);
+			copy_str(cur_guest, sizeof(cur_guest), it);
+			continue;
+		}
+		final_kind = 2;
+		copy_str(final_interp, sizeof(final_interp), it);
+		break;
+	}
 
-	/* Strings placed in the block, in order.  ires.host is always last so
-	 * its offset is recorded as the translated exec path. */
-	const char *strs[5];
+	/* Generated argv prefix: for a chain of scripts, each layer prepends
+	 * its interpreter (and optional argument) and keeps the previous
+	 * interpreter path as an argument.  The original argv[1..] follows. */
+	const char *prefix[9];
+	int nprefix = 0;
+	if (depth > 0) {
+		for (int i = depth - 1; i >= 0; i--) {
+			prefix[nprefix++] = layer_interp[i];
+			if (layer_has_arg[i])
+				prefix[nprefix++] = layer_arg[i];
+		}
+		prefix[nprefix++] = guest_path;
+	}
+
+	char final_interp_host[XYZ_PATH_MAX];
+	final_interp_host[0] = '\0';
+	int glibc = 0;
+	if (final_kind == 2) {
+		char interp_cwd[XYZ_PATH_MAX];
+		if (final_interp[0] == '/')
+			copy_str(interp_cwd, sizeof(interp_cwd), "/");
+		else
+			copy_str(interp_cwd, sizeof(interp_cwd), cwd);
+		struct xyz_resolved ires;
+		int ir = xyz_resolve(interp_cwd, final_interp, 1, &ires);
+		if (ir < 0)
+			return ir;
+		if (access(ires.host, X_OK) != 0)
+			return -errno;
+		copy_str(final_interp_host,
+			 sizeof(final_interp_host), ires.host);
+		glibc = is_glibc_loader(final_interp);
+	}
+
+	/*
+	 * Strings placed in the block, in order.  The final host path is
+	 * always last so its offset is the translated exec path.
+	 */
+	const char *strs[32];
+	int prefix_idx[9];
 	int nstr = 0;
-	int interp_idx = nstr;
-	strs[nstr++] = interp;
-	int arg_idx = -1;
-	if (kind == 1 && script_arg[0]) {
-		arg_idx = nstr;
-		strs[nstr++] = script_arg;
+	for (int i = 0; i < nprefix; i++) {
+		prefix_idx[i] = nstr;
+		strs[nstr++] = prefix[i];
 	}
+	int interp_idx = -1;
 	int opt_idx = -1;
-	if (glibc) {
-		opt_idx = nstr;
-		strs[nstr++] = "--argv0";
+	int prog_idx = -1;
+	if (final_kind == 2) {
+		interp_idx = nstr;
+		strs[nstr++] = final_interp;
+		if (glibc) {
+			opt_idx = nstr;
+			strs[nstr++] = "--argv0";
+		}
+		prog_idx = nstr;
+		strs[nstr++] = cur_guest;
 	}
-	int guest_idx = nstr;
-	strs[nstr++] = guest_path;
 	int host_idx = nstr;
-	strs[nstr++] = ires.host;
+	strs[nstr++] = final_kind == 2 ?
+final_interp_host : cur_host;
 
 	size_t str_total = 0;
 	for (int i = 0; i < nstr; i++)
 		str_total += strlen(strs[i]) + 1;
 	size_t aligned = (str_total + sizeof(unsigned long) - 1) &
 			  ~(sizeof(unsigned long) - 1);
-	size_t max_ptrs = (size_t)orig_argc + 8;
+	size_t max_ptrs = (size_t)orig_argc + (size_t)nprefix + 16;
 	size_t block_len = aligned +
 			    (max_ptrs + 1) * sizeof(unsigned long);
 	unsigned char *block = alloc_block(st, block_len);
@@ -734,7 +804,7 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 		return -ENOMEM;
 	}
 
-	size_t str_off[5];
+	size_t str_off[32];
 	size_t off = 0;
 	for (int i = 0; i < nstr; i++) {
 		str_off[i] = off;
@@ -744,44 +814,60 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 	}
 
 	int n = 0;
-	slots[n].is_block = 1;
-	slots[n].off = str_off[interp_idx];
-	n++;
-	if (kind == 1) {
-		if (arg_idx >= 0) {
+	if (final_kind == 0) {
+		for (int i = 0; i < nprefix; i++) {
 			slots[n].is_block = 1;
-			slots[n].off = str_off[arg_idx];
+			slots[n].off = str_off[prefix_idx[i]];
 			n++;
 		}
-		slots[n].is_block = 1;
-		slots[n].off = str_off[guest_idx];
-		n++;
 		for (int i = 1; i < orig_argc; i++) {
 			slots[n].is_block = 0;
 			slots[n].abs = orig_argv[i];
 			n++;
 		}
 	} else {
+		slots[n].is_block = 1;
+		slots[n].off = str_off[interp_idx];
+		n++;
 		if (glibc) {
 			slots[n].is_block = 1;
 			slots[n].off = str_off[opt_idx];
 			n++;
-			if (orig_argc > 0) {
-				slots[n].is_block = 0;
-				slots[n].abs = orig_argv[0];
+			if (depth == 0) {
+				if (orig_argc > 0) {
+					slots[n].is_block = 0;
+					slots[n].abs = orig_argv[0];
+				} else {
+					slots[n].is_block = 1;
+					slots[n].off = str_off[prog_idx];
+				}
+				n++;
 			} else {
 				slots[n].is_block = 1;
-				slots[n].off = str_off[guest_idx];
+				slots[n].off = str_off[prefix_idx[0]];
+				n++;
 			}
-			n++;
 		}
 		slots[n].is_block = 1;
-		slots[n].off = str_off[guest_idx];
+		slots[n].off = str_off[prog_idx];
 		n++;
-		for (int i = 1; i < orig_argc; i++) {
-			slots[n].is_block = 0;
-			slots[n].abs = orig_argv[i];
-			n++;
+		if (depth == 0) {
+			for (int i = 1; i < orig_argc; i++) {
+				slots[n].is_block = 0;
+				slots[n].abs = orig_argv[i];
+				n++;
+			}
+		} else {
+			for (int i = 1; i < nprefix; i++) {
+				slots[n].is_block = 1;
+				slots[n].off = str_off[prefix_idx[i]];
+				n++;
+			}
+			for (int i = 1; i < orig_argc; i++) {
+				slots[n].is_block = 0;
+				slots[n].abs = orig_argv[i];
+				n++;
+			}
 		}
 	}
 	slots[n].is_block = 0;

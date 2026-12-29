@@ -247,6 +247,19 @@ expect_eq "shebang optional interpreter arg" "optscript:/optscript.sh:x y" "$OUT
 run_engine -r "$ROOT" -- /linkscript z
 expect_eq "shebang script via symlink preserves argv" "script-ok:/linkscript:z" "$OUT"
 
+printf '#!/bin/sh\necho "chain-ok:$0:$*"\n' > "$ROOT/bin/interp2"
+chmod 755 "$ROOT/bin/interp2"
+printf '#!/bin/interp2 opt\n' > "$ROOT/chain.sh"
+chmod 755 "$ROOT/chain.sh"
+run_engine -r "$ROOT" -- /chain.sh a "b c"
+expect_eq "chained shebang preserves argv" 	"chain-ok:/bin/interp2:opt /chain.sh a b c" "$OUT"
+
+printf '#!/bin/dyntest scriptarg\n' > "$ROOT/scriptdyn.sh"
+chmod 755 "$ROOT/scriptdyn.sh"
+run_engine -r "$ROOT" -- /scriptdyn.sh x
+expect_contains "script with dynamic ELF interpreter" \
+	"dyn argv0=/bin/dyntest argc=4" "$OUT"
+
 run_engine -r "$ROOT" -- /bin/dyntest
 expect_eq "dynamic ELF (PT_INTERP) runs" \
 	$'dyn argv0=/bin/dyntest argc=1 uid=0 euid=0\ndyn cwd=/\ndyn hostname uid=0 gid=0\ndyn hello uid=0 gid=0' "$OUT"
