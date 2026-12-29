@@ -23,7 +23,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Android dynamic engine keeps SysV `DT_HASH` for Android 5.x linker compatibility.
 - Same-file static execs reuse read-only code pages, cache parsed ELF metadata, reset writable segments with `madvise(MADV_DONTNEED)` and reuse two guest stacks; x86_64 uses FSGSBASE TLS switching when available.
 - Filter fast-allows common non-intercepted syscalls.
-- Systrap caches the process token at setup and skips the 64-bit ptrace-seccomp stat/readlink synthesis checks in systrap mode, removing one raw syscall per intercepted syscall.
+- Systrap skips the 64-bit ptrace-seccomp stat/readlink synthesis checks in systrap mode.
+- Whole-repo audit hardening: fault-safe self memory access, statx uid/gid at the correct offsets, guest getcwd synthesis, full-path readlink mapping, ELF32/64 overflow and PT_INTERP validation, x32 and legacy syscall filter coverage, clone3 ENOSYS fallback, root-bind path resolution, and ptrace-fallback error propagation.
 - Seccomp hot intercepted syscalls are matched before the generic table scan, and executable-IP ranges within one 4GB window use a shorter BPF check.
 - Fixed overlapping `memcpy` in path resolution, loader error handling, aarch64 syscall-skip handling, Android bionic-linker SIGSYS detection, and SELinux-safe executable segment mapping.
 
