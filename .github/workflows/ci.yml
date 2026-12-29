@@ -44,15 +44,6 @@ jobs:
           build/host/test_filter
           build/host/test_path
 
-      - name: Debug aarch64 dynamic loader
-        if: matrix.arch == 'aarch64'
-        run: |
-          set +e
-          timeout 20 env XYZROOT_DEBUG=1 tests/run-tests.sh "$PWD/build/host/xyzroot" > /tmp/t.out 2>&1
-          echo "RC=$?"
-          sed -n '/FAIL dynamic ELF/,/FAIL argv/p' /tmp/t.out | head -250
-          exit 1
-
       - name: Integration tests (in-process seccomp/SIGSYS systrap, default)
         run: XYZROOT_EXPECT_SYSTRAP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
