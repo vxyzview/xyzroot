@@ -118,7 +118,7 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. The latest green run is [52572401551](https://github.com/vxyzview/xyzroot/actions/runs/52572401551) (commit `b27e30a`, 21 jobs):
+All tests and benchmarks run in GitHub Actions. The latest green run is [52577066729](https://github.com/vxyzview/xyzroot/actions/runs/52577066729) (commit `6e92e96`, 21 jobs):
 
 - Host x86_64 and aarch64: unit tests; **49/49** systrap; **48/48** `PTRACE_SEIZE` fallback; **48/48** pure ptrace; `TracerPid: 0` asserted.
 - Sanitizers: ASan+UBSan unit tests; ASan+UBSan **48/48** on both ptrace modes; UBSan **49/49** on systrap.
@@ -132,18 +132,18 @@ Only compilation was checked on the local aarch64 workspace; runtime verificatio
 
 ## Performance
 
-Raw 20-run medians from the latest benchmark run ([52572401551](https://github.com/vxyzview/xyzroot/actions/runs/52572401551)):
+Raw 20-run medians from the latest benchmark run ([52577066729](https://github.com/vxyzview/xyzroot/actions/runs/52577066729)):
 
 | Workload (host x86_64) | native | chroot | proot | tawcroot | xyzroot |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| startup | 3 | 9 | 6 | 3 | 3 |
-| syscalls | 8 | 13 | 10 | 7 | 7 |
-| paths | 119.5 | 117.5 | 604 | 214.5 | 180 |
-| redirects | 10 | 14 | 222 | 19 | 12 |
-| find | 11 | 14 | 56 | 13 | 15 |
-| probe | 4 | 11 | 68.5 | 10 | 8 |
+| startup | 2 | 7 | 5 | 3 | 3 |
+| syscalls | 8 | 12 | 10 | 7 | 7 |
+| paths | 79 | 79 | 241 | 147.5 | 120.5 |
+| redirects | 6 | 10 | 70 | 10 | 7 |
+| find | 8 | 10 | 22 | 8 | 9 |
+| probe | 3 | 8 | 25 | 6 | 4 |
 
-xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads (`paths`, `redirects`, `probe`) on host x86_64 and bionic x86_64. It does **not** beat native or chroot on path-heavy work: every intercepted syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return. tawcroot remains slightly faster on `find` in this run.
+On host x86_64 xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads (`paths`, `redirects`, `probe`). On aarch64 it matches native on startup and the syscall loop, beats chroot on redirects, and is 1.38–1.46× native on the remaining path workloads. It does **not** beat native or chroot on path-heavy work: every intercepted syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return. Bionic x86_64 results vary by a few milliseconds between runs; raw output is in the CI logs.
 
 32-bit ABIs still use the ptrace fallback and have no native 32-bit benchmark runner.
 

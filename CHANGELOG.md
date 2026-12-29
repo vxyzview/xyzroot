@@ -21,7 +21,7 @@ uses [Semantic Versioning](https://semver.org/).
 
 - Host and Android builds use Clang/LLVM; host links with LLD and compiles as C23 (`-std=gnu23`).
 - Android dynamic engine keeps SysV `DT_HASH` for Android 5.x linker compatibility.
-- Same-file static execs reuse read-only code pages; x86_64 uses FSGSBASE TLS switching when available.
+- Same-file static execs reuse read-only code pages, cache parsed ELF metadata, reset writable segments with `madvise(MADV_DONTNEED)` and reuse two guest stacks; x86_64 uses FSGSBASE TLS switching when available.
 - Filter fast-allows common non-intercepted syscalls.
 - Fixed overlapping `memcpy` in path resolution, loader error handling, and aarch64 syscall-skip handling.
 
