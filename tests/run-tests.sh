@@ -299,6 +299,10 @@ expect_eq "stdin/stdout pass through" "from-stdin" "$OUT"
 FOO=bar run_engine -r "$ROOT" -- /bin/sh -c 'echo "$FOO"'
 expect_eq "environment is passed through" "bar" "$OUT"
 
+LONG_ENV=$(awk 'BEGIN { for (i = 0; i < 5000; i++) printf "x" }')
+LONGENV="$LONG_ENV" run_engine -r "$ROOT" -- /bin/sh -c 'echo "${#LONGENV}"'
+expect_eq "long environment value is preserved" "5000" "$OUT"
+
 if [ "${XYZROOT_EXPECT_SYSTRAP:-0}" = "1" ]; then
 	run_engine -r "$ROOT" -b /proc:/proc -- /bin/grep '^TracerPid:' /proc/self/status
 	expect_eq "in-process mode has no ptrace tracer" $'TracerPid:\t0' "$OUT"

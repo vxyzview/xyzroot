@@ -578,16 +578,63 @@ static int reset_elf_writable(const struct parsed_elf *pe, unsigned long bias)
 static int copy_string_to_stack(const char *src, unsigned long *top,
 				 unsigned long stack_base, char **out)
 {
-	char tmp[XYZ_PATH_MAX];
+	unsigned long addr = (unsigned long)src;
+	char fast[XYZ_PATH_MAX];
+	size_t fast_len = 0;
+	int frc = xyz_read_cstr(g_loader_pid, addr, fast, sizeof(fast),
+				 &fast_len);
+	if (frc == 0) {
+		if (*top < stack_base + 4096 + fast_len + 1)
+			return -E2BIG;
+		*top -= fast_len + 1;
+		memcpy((void *)*top, fast, fast_len + 1);
+		*out = (char *)*top;
+		return 0;
+	}
+	if (frc != -ENAMETOOLONG)
+		return frc;
+	if (*top <= stack_base + 4096 + 1)
+		return -E2BIG;
+	size_t limit = (size_t)(*top - stack_base - 4096 - 1);
+	if (limit > 128 * 1024 - 1)
+		limit = 128 * 1024 - 1;
 	size_t len = 0;
-	int rc = xyz_read_cstr(g_loader_pid, (unsigned long)src, tmp,
-				sizeof(tmp), &len);
-	if (rc < 0)
-		return rc;
+	char chunk[512];
+	while (len < limit) {
+		size_t want = limit - len;
+		if (want > sizeof(chunk))
+			want = sizeof(chunk);
+		unsigned long cur = addr + len;
+		size_t page_left = page_size() - (size_t)(cur & (page_size() - 1));
+		if (want > page_left)
+			want = page_left;
+		if (want == 0)
+			want = 1;
+		if (xyz_mem_read(g_loader_pid, cur, chunk, want) < 0)
+			return -EFAULT;
+		for (size_t i = 0; i < want; i++) {
+			if (chunk[i] == '\0') {
+				len += i;
+				goto found;
+			}
+		}
+		len += want;
+	}
+	return -E2BIG;
+found:
 	if (*top < stack_base + 4096 + len + 1)
 		return -E2BIG;
 	*top -= len + 1;
-	memcpy((void *)*top, tmp, len + 1);
+	size_t done = 0;
+	while (done <= len) {
+		size_t want = len + 1 - done;
+		if (want > sizeof(chunk))
+			want = sizeof(chunk);
+		if (xyz_mem_read(g_loader_pid, addr + done,
+				  (void *)(*top + done), want) < 0)
+			return -EFAULT;
+		done += want;
+	}
 	*out = (char *)*top;
 	return 0;
 }
@@ -630,8 +677,11 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	g_loader_pid = getpid();
 
 	int envc = 0;
-	while (envp && envp[envc] && envc < XYZ_MAX_ARGS - 1)
+	while (envp && envp[envc]) {
+		if (envc >= XYZ_MAX_ARGS - 1)
+			return -E2BIG;
 		envc++;
+	}
 
 	const char *cur_host = host_path;
 	const char *cur_guest = guest_path;
@@ -680,8 +730,11 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	}
 
 	int argc = 0;
-	while (cur_argv && cur_argv[argc] && argc < XYZ_MAX_ARGS - 1)
+	while (cur_argv && cur_argv[argc]) {
+		if (argc >= XYZ_MAX_ARGS - 1)
+			return -E2BIG;
 		argc++;
+	}
 
 	if (g_auxc == 0)
 		return -ENOENT;
