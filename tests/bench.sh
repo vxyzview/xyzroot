@@ -56,7 +56,7 @@ if ! command -v "$CC" >/dev/null 2>&1; then
 	exit 2
 fi
 # shellcheck disable=SC2086
-if ! "$CC" $BENCH_CFLAGS -static -O2 -Wall -Wextra -Werror \
+if ! "$CC" $BENCH_CFLAGS -static -O2 -Wall -Wextra -Werror -Wdeprecated-declarations \
      -o "$ROOT/bin/benchprobe" \
      "$(cd "$(dirname "$0")" && pwd)/fixtures/benchprobe.c"; then
 	echo "bench.sh: failed to build static benchprobe with $CC" >&2

@@ -23,7 +23,7 @@ If Android or 32-bit code changed, state which emulator API levels / ABIs were t
 
 ## Checklist
 
-- [ ] Builds with `-Wall -Wextra -Werror` using Clang/LLD
+- [ ] Builds with `-Wall -Wextra -Werror -Wdeprecated-declarations` using Clang/LLD
 - [ ] Added or updated a regression test
 - [ ] Updated README / docs if behavior or compatibility changed
 - [ ] No code copied from proot, tawcroot or proot-distro (clean-room)

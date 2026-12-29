@@ -114,20 +114,20 @@ jobs:
       - name: Build sanitized engines and unit tests
         run: |
           mkdir -p build/san
-          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
+          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations \
             -fno-strict-aliasing -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
             -o build/san/xyzroot src/*.c -fuse-ld=lld
-          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
+          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations \
             -fno-strict-aliasing -fno-omit-frame-pointer \
             -fsanitize=undefined -fno-sanitize-recover=all \
             -o build/san/xyzroot-ubsan src/*.c -fuse-ld=lld
-          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
+          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations \
             -fno-strict-aliasing -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
             -Isrc -o build/san/test_filter tests/unit/test_filter.c \
             src/filter.c src/syscalls.c -fuse-ld=lld
-          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror \
+          clang -O1 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations \
             -fno-strict-aliasing -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
             -Isrc -o build/san/test_path tests/unit/test_path.c \
@@ -189,7 +189,7 @@ jobs:
         run: |
           mkdir -p build/arm32
           CROSS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf"
-          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
+          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
           printf 'int main(void){return 0;}\n' > /tmp/a32probe.c
           lscpu | grep -E 'Architecture|Model name' || true
           if clang $CROSS $FLAGS -o build/arm32/probe /tmp/a32probe.c && build/arm32/probe; then
@@ -204,13 +204,13 @@ jobs:
         run: |
           mkdir -p build/arm32
           CROSS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf"
-          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
+          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
           clang $CROSS $FLAGS -Wl,--image-base=0x20000000 -o build/arm32/xyzroot src/*.c
           clang $CROSS $FLAGS -Isrc -o build/arm32/test_filter tests/unit/test_filter.c src/filter.c src/syscalls.c
           clang $CROSS $FLAGS -Isrc -o build/arm32/test_path tests/unit/test_path.c src/path.c
           clang --target=armv7a-linux-androideabi26 -nostdlib -static -fno-pie -marm \
             -fno-stack-protector -fno-builtin -ffreestanding -O2 \
-            -Wall -Wextra -Werror -Wno-unused-command-line-argument \
+            -Wall -Wextra -Werror -Wdeprecated-declarations -Wno-unused-command-line-argument \
             -Wl,-no-pie -Wl,--build-id=none -Wl,-z,noexecstack \
             -o build/arm32/guesttest tests/emulator/guesttest_raw.c
 

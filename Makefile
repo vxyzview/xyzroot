@@ -11,6 +11,7 @@
 # command line only for debugging.
 CC      = clang
 CFLAGS  ?= -O3 -g -std=gnu23 -Wall -Wextra -Werror \
+           -Wdeprecated-declarations \
            -fno-strict-aliasing -fno-omit-frame-pointer
 LDFLAGS = -fuse-ld=lld
 SRC     := $(sort $(wildcard src/*.c))

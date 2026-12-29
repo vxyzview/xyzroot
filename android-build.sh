@@ -64,6 +64,7 @@ build_abi() {
 	# --hash-style=both keeps the SysV DT_HASH table: Android 5.x
 	# linkers reject executables that only have DT_GNU_HASH.
 	local flags=($opt -std=gnu23 -Wall -Wextra -Werror
+		-Wdeprecated-declarations
 		-fno-strict-aliasing -fno-omit-frame-pointer
 		-Wl,--hash-style=both
 		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s)

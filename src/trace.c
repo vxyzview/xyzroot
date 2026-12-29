@@ -2002,9 +2002,11 @@ static int system_sigsys_handler(void *p)
 			continue;
 		if (xyz_debug)
 			XYZ_DBG("systrap: existing handler map: %s", line);
-		if (strstr(line, "/system/bin/linker") ||
-		    strstr(line, "/system/lib") ||
-		    strstr(line, "/apex/"))
+		const char *path = strchr(line, '/');
+		if (path &&
+		    (strncmp(path, "/system/bin/linker", 18) == 0 ||
+		     strncmp(path, "/system/lib", 11) == 0 ||
+		     strncmp(path, "/apex/", 6) == 0))
 			system = 1;
 		break;
 	}
