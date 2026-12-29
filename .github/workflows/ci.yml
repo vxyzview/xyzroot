@@ -1,0 +1,273 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Host x86_64 build, tests and benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static
+
+      - name: Build host engine
+        run: make host
+
+      - name: Unit tests
+        run: |
+          make unit
+          build/host/test_filter
+          build/host/test_path
+
+      - name: Integration tests (seccomp fast path)
+        run: tests/run-tests.sh "$PWD/build/host/xyzroot"
+
+      - name: Integration tests (forced ptrace fallback)
+        run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
+
+      - name: Benchmark (seccomp fast path)
+        run: |
+          mkdir -p bench
+          tests/bench.sh "$PWD/build/host/xyzroot" 5 | tee bench/host-seccomp.txt
+
+      - name: Benchmark (forced ptrace fallback)
+        run: |
+          mkdir -p bench
+          XYZROOT_NO_SECCOMP=1 tests/bench.sh "$PWD/build/host/xyzroot" 5 | tee bench/host-ptrace.txt
+
+      - name: Publish benchmark summary
+        if: always()
+        run: |
+          {
+            echo "### Host x86_64 benchmark"
+            echo "Seccomp fast path:"
+            echo '```'
+            cat bench/host-seccomp.txt
+            echo '```'
+            echo "Forced ptrace fallback:"
+            echo '```'
+            cat bench/host-ptrace.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-host-x86_64
+          path: bench/
+          if-no-files-found: ignore
+
+  android-build:
+    name: Android build (all four ABIs, API 26)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Android NDK r30
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r30
+          local-cache: true
+
+      - name: Build all ABIs
+        run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
+
+      - name: Verify static ELF output for every ABI
+        run: |
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          READELF="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          ls -l build/android/jniLibs/*/libxyzroot.so
+          for f in build/android/jniLibs/*/libxyzroot.so; do
+            echo "== $f"
+            "$READELF" -h "$f" | grep -E 'Class:|Machine:|Type:'
+            if "$READELF" -l "$f" | grep -q INTERP; then
+              echo "error: $f unexpectedly has PT_INTERP" >&2
+              exit 1
+            fi
+          done
+
+      - name: Build tiny emulator guest fixtures
+        run: |
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p build/emulator
+          for spec in \
+            "x86_64-linux-android26-clang guesttest-x86_64 guesttest" \
+            "x86_64-linux-android26-clang child-x86_64 child" \
+            "i686-linux-android26-clang guesttest-x86 guesttest" \
+            "i686-linux-android26-clang child-x86 child" \
+            "aarch64-linux-android26-clang guesttest-arm64-v8a guesttest" \
+            "aarch64-linux-android26-clang child-arm64-v8a child"; do
+            set -- $spec
+            "$BIN/$1" -static -O2 -Wall -Wextra -Werror \
+              -o "build/emulator/$2" "tests/emulator/$3.c"
+          done
+          ls -l build/emulator
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-jnilibs
+          path: build/android/jniLibs/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-fixtures
+          path: build/emulator/
+
+  android-x86-64-test:
+    name: Android/bionic x86_64 build on Linux kernel (tests + benchmark)
+    needs: android-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-jnilibs
+          path: build/android/jniLibs
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static
+
+      - name: Integration tests (bionic x86_64, seccomp fast path)
+        run: tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
+
+      - name: Integration tests (bionic x86_64, forced ptrace fallback)
+        run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
+
+      - name: Benchmark (bionic x86_64, seccomp fast path)
+        run: |
+          mkdir -p bench
+          tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 5 | tee bench/android-x86_64-seccomp.txt
+
+      - name: Benchmark (bionic x86_64, forced ptrace fallback)
+        run: |
+          mkdir -p bench
+          XYZROOT_NO_SECCOMP=1 tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 5 | tee bench/android-x86_64-ptrace.txt
+
+      - name: Publish benchmark summary
+        if: always()
+        run: |
+          {
+            echo "### Android/bionic x86_64 benchmark"
+            echo "Seccomp fast path:"
+            echo '```'
+            cat bench/android-x86_64-seccomp.txt
+            echo '```'
+            echo "Forced ptrace fallback:"
+            echo '```'
+            cat bench/android-x86_64-ptrace.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-android-x86-64
+          path: bench/
+          if-no-files-found: ignore
+
+  android-x86-32bit-smoke:
+    name: Android/bionic i386 build smoke test on x86_64 kernel
+    needs: android-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-jnilibs
+          path: build/android/jniLibs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-fixtures
+          path: build/emulator
+
+      - name: Run i386 bionic engine with i386 static guesttest
+        run: |
+          set -eux
+          ROOT="$PWD/build/x86-rootfs"
+          BIND="$PWD/build/x86-bind"
+          rm -rf "$ROOT" "$BIND"
+          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND"
+          chmod 1777 "$ROOT/tmp"
+          cp build/emulator/guesttest-x86 "$ROOT/bin/guesttest"
+          cp build/emulator/child-x86 "$ROOT/bin/child"
+          printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
+          ln -s /etc/hostname "$ROOT/linkabs"
+          ln -s /etc/passwd "$ROOT/escape"
+          printf 'bind-data\n' > "$BIND/f"
+          chmod 755 "$ROOT/bin/guesttest" "$ROOT/bin/child"
+          build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
+          XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
+
+  android-emulator:
+    name: Android ${{ matrix.api-level }} emulator test (x86_64)
+    needs: android-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [26, 30]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-jnilibs
+          path: build/android/jniLibs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-fixtures
+          path: build/emulator
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run guesttest on Android ${{ matrix.api-level }} emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: default
+          arch: x86_64
+          profile: pixel
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          script: |
+            set -eux
+            adb shell getprop ro.build.version.release
+            adb shell "rm -rf /data/local/tmp/xyzroot-rootfs /data/local/tmp/xyzroot-bind"
+            adb shell "mkdir -p /data/local/tmp/xyzroot-rootfs/bin /data/local/tmp/xyzroot-rootfs/etc /data/local/tmp/xyzroot-rootfs/tmp"
+            adb shell "chmod 1777 /data/local/tmp/xyzroot-rootfs/tmp"
+            adb push build/android/jniLibs/x86_64/libxyzroot.so /data/local/tmp/xyzroot
+            adb push build/emulator/guesttest-x86_64 /data/local/tmp/xyzroot-rootfs/bin/guesttest
+            adb push build/emulator/child-x86_64 /data/local/tmp/xyzroot-rootfs/bin/child
+            adb shell "chmod 755 /data/local/tmp/xyzroot /data/local/tmp/xyzroot-rootfs/bin/guesttest /data/local/tmp/xyzroot-rootfs/bin/child"
+            adb shell "printf 'xyzroot-guest\n' > /data/local/tmp/xyzroot-rootfs/etc/hostname"
+            adb shell "ln -sf /etc/hostname /data/local/tmp/xyzroot-rootfs/linkabs; ln -sf /etc/passwd /data/local/tmp/xyzroot-rootfs/escape"
+            adb shell "mkdir -p /data/local/tmp/xyzroot-bind; printf 'bind-data\n' > /data/local/tmp/xyzroot-bind/f"
+            run_guest() {
+              local prefix="$1"
+              local out
+              out=$(adb shell "cd /data/local/tmp/xyzroot-rootfs && $prefix /data/local/tmp/xyzroot -r /data/local/tmp/xyzroot-rootfs -b /data/local/tmp/xyzroot-bind:/mnt -- /bin/guesttest 2>&1; echo XYZROOT_REMOTE_EXIT=\$?")
+              echo "$out"
+              echo "$out" | grep -q '^GUESTTEST_OK$'
+              echo "$out" | grep -q '^XYZROOT_REMOTE_EXIT=0$'
+            }
+            run_guest ""
+            run_guest "XYZROOT_NO_SECCOMP=1"

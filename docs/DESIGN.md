@@ -271,4 +271,5 @@ ones are: fake root identity is not tracked across `setuid`; `/proc` content
 other than `getcwd`/`readlink` is not shadowed; SysV IPC is not brokered;
 the engine ABI must match the rootfs ABI; the seccomp fast path depends on
 the kernel allowing unprivileged seccomp filter installation (otherwise the
-slower ptrace fallback is used).
+slower ptrace fallback is used; `XYZROOT_NO_SECCOMP=1` forces the fallback
+for debugging/benchmarking).

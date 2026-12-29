@@ -183,9 +183,12 @@ static void run_child(int new_session, const char *cmd, char **guest_argv)
 	/* Stop and let the parent install ptrace options. */
 	kill(getpid(), SIGSTOP);
 
-	/* From here on use raw syscalls only: a seccomp filter may be live. */
+	/* From here on use raw syscalls only: a seccomp filter may be live.
+	 * XYZROOT_NO_SECCOMP forces the portable ptrace fallback (useful for
+	 * debugging and for benchmarking the two modes side by side). */
 	XYZ_DBG("child resumed, installing filter");
-	(void)xyz_filter_install();
+	if (!getenv("XYZROOT_NO_SECCOMP"))
+		(void)xyz_filter_install();
 	XYZ_DBG("child filter attempted");
 
 	/* Probe: triggers either PTRACE_EVENT_SECCOMP (our filter works), a

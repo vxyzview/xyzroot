@@ -107,6 +107,9 @@ The NDK build uses Android API 26 (`aarch64-linux-android26-clang`,
 `x86_64-linux-android26-clang`). Override with `ANDROID_API=27` etc. if
 needed.
 
+Set `XYZROOT_NO_SECCOMP=1` in the environment to force the portable ptrace
+fallback (useful for debugging and for benchmarking both modes side by side).
+
 ## Test
 
 ```bash
@@ -146,6 +149,24 @@ exercised end-to-end on this device because the test environment itself is a
 sealed seccomp sandbox that intercepts filter installation; the engine's
 tests ran in the nested-compatibility path. The BPF filter is unit-tested
 and the shared translation/finish code is covered by the nested tests.
+
+## Continuous integration (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and
+manually (`workflow_dispatch`):
+
+| Job | What it verifies |
+| --- | --- |
+| `host` | Host x86_64 build; both unit test binaries; the 46 end-to-end tests with the seccomp fast path and again with `XYZROOT_NO_SECCOMP=1`; benchmark in both modes. |
+| `android-build` | Installs Android NDK r30; builds all four ABIs (API 26); verifies every binary is a static `ET_EXEC` with no `PT_INTERP`; builds the static guest fixtures. |
+| `android-x86-64-test` | Runs the Android/bionic x86_64 engine on the Linux kernel through the full 46-test suite in both seccomp and fallback modes; benchmarks both. |
+| `android-x86-32bit-smoke` | Runs the Android/bionic i386 engine with a static i386 guest on the x86_64 kernel in both modes. |
+| `android-emulator` | Boots Android 8.0 (API 26) and Android 11 (API 30) x86_64 emulators and runs the static guest test in both modes. |
+
+Benchmark results are uploaded as artifacts (`bench-host-x86_64`,
+`bench-android-x86-64`) and printed in the run's step summary. The `host`
+and `android-x86-64-test` jobs give real measurements of the seccomp fast
+path and the ptrace fallback on GitHub's x86_64 runners.
 
 ## Using xyzroot with xyzterm
 
@@ -213,9 +234,11 @@ ABIs if you want to ship them. The engine's `minSdk` footprint is 26
 | `src/arch.h` | per-ABI register layouts and raw syscall entry |
 | `tests/unit/` | filter and path resolver unit tests |
 | `tests/fixtures/` | small C guest programs used by the end-to-end tests |
+| `tests/emulator/` | static guest programs used by the emulator and 32-bit smoke jobs |
 | `tests/run-tests.sh` | 46 end-to-end tests |
 | `tests/bench.sh` | on-device micro-benchmark harness |
 | `android-build.sh` | builds all four Android ABIs with the NDK |
+| `.github/workflows/ci.yml` | GitHub Actions build/test/benchmark/emulator jobs |
 | `docs/DESIGN.md` | architecture and implementation notes |
 
 ## License
