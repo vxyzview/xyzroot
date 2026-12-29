@@ -31,6 +31,8 @@ jobs:
           build/host/test_path
 
       - name: Integration tests (seccomp fast path)
+        env:
+          XYZROOT_DEBUG: "1"
         run: tests/run-tests.sh "$PWD/build/host/xyzroot"
 
       - name: Integration tests (forced ptrace fallback)
@@ -138,6 +140,9 @@ jobs:
           name: android-jnilibs
           path: build/android/jniLibs
 
+      - name: Restore executable bits on downloaded engine
+        run: chmod +x build/android/jniLibs/*/libxyzroot.so
+
       - name: Install test dependencies
         run: |
           sudo apt-get update
@@ -196,6 +201,9 @@ jobs:
           name: emulator-fixtures
           path: build/emulator
 
+      - name: Restore executable bits on downloaded artifacts
+        run: chmod +x build/android/jniLibs/*/libxyzroot.so build/emulator/*
+
       - name: Run i386 bionic engine with i386 static guesttest
         run: |
           set -eux
@@ -223,6 +231,8 @@ jobs:
       matrix:
         api-level: [26, 30]
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: android-jnilibs
@@ -232,6 +242,9 @@ jobs:
         with:
           name: emulator-fixtures
           path: build/emulator
+
+      - name: Restore executable bits on downloaded artifacts
+        run: chmod +x build/android/jniLibs/*/libxyzroot.so build/emulator/*
 
       - name: Enable KVM
         run: |
@@ -249,25 +262,4 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
           script: |
-            set -eux
-            adb shell getprop ro.build.version.release
-            adb shell "rm -rf /data/local/tmp/xyzroot-rootfs /data/local/tmp/xyzroot-bind"
-            adb shell "mkdir -p /data/local/tmp/xyzroot-rootfs/bin /data/local/tmp/xyzroot-rootfs/etc /data/local/tmp/xyzroot-rootfs/tmp"
-            adb shell "chmod 1777 /data/local/tmp/xyzroot-rootfs/tmp"
-            adb push build/android/jniLibs/x86_64/libxyzroot.so /data/local/tmp/xyzroot
-            adb push build/emulator/guesttest-x86_64 /data/local/tmp/xyzroot-rootfs/bin/guesttest
-            adb push build/emulator/child-x86_64 /data/local/tmp/xyzroot-rootfs/bin/child
-            adb shell "chmod 755 /data/local/tmp/xyzroot /data/local/tmp/xyzroot-rootfs/bin/guesttest /data/local/tmp/xyzroot-rootfs/bin/child"
-            adb shell "printf 'xyzroot-guest\n' > /data/local/tmp/xyzroot-rootfs/etc/hostname"
-            adb shell "ln -sf /etc/hostname /data/local/tmp/xyzroot-rootfs/linkabs; ln -sf /etc/passwd /data/local/tmp/xyzroot-rootfs/escape"
-            adb shell "mkdir -p /data/local/tmp/xyzroot-bind; printf 'bind-data\n' > /data/local/tmp/xyzroot-bind/f"
-            run_guest() {
-              local prefix="$1"
-              local out
-              out=$(adb shell "cd /data/local/tmp/xyzroot-rootfs && $prefix /data/local/tmp/xyzroot -r /data/local/tmp/xyzroot-rootfs -b /data/local/tmp/xyzroot-bind:/mnt -- /bin/guesttest 2>&1; echo XYZROOT_REMOTE_EXIT=\$?")
-              echo "$out"
-              echo "$out" | grep -q '^GUESTTEST_OK$'
-              echo "$out" | grep -q '^XYZROOT_REMOTE_EXIT=0$'
-            }
-            run_guest ""
-            run_guest "XYZROOT_NO_SECCOMP=1"
+            bash tests/emulator-run.sh
