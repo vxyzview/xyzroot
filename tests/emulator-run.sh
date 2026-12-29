@@ -20,7 +20,7 @@ run_guest() {
 	local prefix="$1"
 	local out rc
 	set +e
-	out=$(timeout 90 adb shell "cd /data/local/tmp/xyzroot-rootfs && $prefix XYZROOT_DEBUG=1 /data/local/tmp/xyzroot -r /data/local/tmp/xyzroot-rootfs -b /data/local/tmp/xyzroot-bind:/mnt -- /bin/guesttest 2>&1; echo XYZROOT_REMOTE_EXIT=\$?" | tr -d '\r')
+	out=$(timeout 90 adb shell "cd /data/local/tmp/xyzroot-rootfs && $prefix XYZROOT_DEBUG=1 /data/local/tmp/xyzroot -r /data/local/tmp/xyzroot-rootfs -b /data/local/tmp/xyzroot-bind:/mnt -b /proc:/proc -- /bin/guesttest 2>&1; echo XYZROOT_REMOTE_EXIT=\$?" | tr -d '\r')
 	rc=$?
 	set -e
 	printf '%s\n' "$out"

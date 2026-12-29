@@ -91,15 +91,6 @@ time_ms() { # command...
 	echo $(( (t1 - t0) / 1000000 ))
 }
 
-total_ms() { # command...
-	local sum=0 t
-	for _ in $(seq "$RUNS"); do
-		t=$(time_ms "$@") || return 1
-		sum=$((sum + t))
-	done
-	echo "$sum"
-}
-
 SYSCALL_SCRIPT='i=0; while [ $i -lt 5000 ]; do i=$((i+1)); done'
 PATH_SCRIPT='i=0; while [ $i -lt 200 ]; do cat /etc/hostname > /tmp/out; i=$((i+1)); done'
 NATIVE_PATH_SCRIPT="i=0; while [ \$i -lt 200 ]; do cat '$ROOT/etc/hostname' > '$ROOT/tmp/out'; i=\$((i+1)); done"
@@ -163,24 +154,46 @@ BENCH_FAILURES=0
 run_workload() { # workload label
 	local wl=$1 desc=$2
 	echo
-	echo "== $wl: $desc ($RUNS runs, ms/run, ratio vs native)"
-	local base=-1
+	echo "== $wl: $desc ($RUNS runs interleaved, median ms/run, ratio vs native)"
+	rm -f "$WORK"/t.* "$WORK"/failed.* "$WORK"/sorted.*
 	for eng in "${engines[@]}"; do
-		local t
-		if ! t=$(total_ms run_engine "$eng" "$wl"); then
+		: > "$WORK/t.$eng"
+	done
+	for _ in $(seq "$RUNS"); do
+		for eng in "${engines[@]}"; do
+			[ -e "$WORK/failed.$eng" ] && continue
+			local t
+			if t=$(time_ms run_engine "$eng" "$wl"); then
+				echo "$t" >> "$WORK/t.$eng"
+			else
+				touch "$WORK/failed.$eng"
+			fi
+		done
+	done
+	local base=0
+	for eng in "${engines[@]}"; do
+		if [ -e "$WORK/failed.$eng" ]; then
 			echo "$(engine_label "$eng"): FAILED"
 			BENCH_FAILURES=$((BENCH_FAILURES + 1))
 			continue
 		fi
-		if [ "$base" -lt 0 ]; then
-			base=$t
+		sort -n "$WORK/t.$eng" > "$WORK/sorted.$eng"
+		local median min max mean
+		read -r median min max mean < <(awk '
+			{ a[NR] = $1; sum += $1 }
+			END {
+				if (NR == 0) exit 1
+				if (NR % 2) med = a[(NR + 1) / 2]
+				else med = (a[NR / 2] + a[NR / 2 + 1]) / 2
+				printf "%.2f %d %d %.2f", med, a[1], a[NR], sum / NR
+			}' "$WORK/sorted.$eng")
+		if [ "$base" = 0 ]; then
+			base=$median
 		fi
-		[ "$base" -lt 1 ] && base=1
-		local ratio avg
-		ratio=$(awk -v e="$t" -v n="$base" 'BEGIN { printf "%.2f", e / n }')
-		avg=$(awk -v t="$t" -v r="$RUNS" 'BEGIN { printf "%.2f", t / r }')
-		printf '%-20s %8s ms/run  x%-6s (total %d ms)\n' \
-			"$(engine_label "$eng")" "$avg" "$ratio" "$t"
+		local ratio
+		ratio=$(awk -v e="$median" -v n="$base" 'BEGIN { if (n < 1) n = 1; printf "%.2f", e / n }')
+		printf '%-20s %8s ms/run  x%-6s (min %d, max %d, mean %s)\n' \
+			"$(engine_label "$eng")" "$median" "$ratio" "$min" "$max" "$mean"
 	done
 }
 

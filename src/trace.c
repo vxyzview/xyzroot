@@ -750,11 +750,12 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 		return 0;
 
 	char host_link[XYZ_PATH_MAX];
-	if (strncmp(guest_path, "/proc/self/", 11) == 0) {
+	if (res.passthrough && strncmp(guest_path, "/proc/self/", 11) == 0) {
 		if (snprintf(host_link, sizeof(host_link), "/proc/%d/%s",
 			     (int)tid, guest_path + 11) >= (int)sizeof(host_link))
 			return 0;
-	} else if (strncmp(guest_path, "/proc/thread-self/", 18) == 0) {
+	} else if (res.passthrough &&
+		   strncmp(guest_path, "/proc/thread-self/", 18) == 0) {
 		if (snprintf(host_link, sizeof(host_link), "/proc/%d/%s",
 			     (int)tid, guest_path + 18) >= (int)sizeof(host_link))
 			return 0;
