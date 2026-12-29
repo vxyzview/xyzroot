@@ -248,6 +248,19 @@ static int find_bind_for_guest(const char *guest)
 	return best;
 }
 
+/* Is this guest prefix only a virtual parent directory of a bind mount?
+ * Example: /dev may not exist in the rootfs while /dev/shm is a bind. */
+static int is_bind_ancestor(const char *guest)
+{
+	size_t glen = strlen(guest);
+	for (int i = 0; i < xyz_root.nbinds; i++) {
+		const struct xyz_bind *b = &xyz_root.binds[i];
+		if (strlen(b->dst) > glen && prefix_len(guest, b->dst) >= 0)
+			return 1;
+	}
+	return 0;
+}
+
 static int map_guest_to_host(const char *guest, char *host, size_t cap,
 			      int *loc_out, int *passthrough_out)
 {
@@ -601,7 +614,8 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 
 		struct stat st;
 		int lst_rc = lstat(host, &st);
-		if (lst_rc != 0 && *rest != '\0')
+		if (lst_rc != 0 && *rest != '\0' &&
+		    !is_bind_ancestor(canon))
 			return -errno;
 		if (lst_rc == 0 && S_ISLNK(st.st_mode)) {
 			char target[XYZ_PATH_MAX];

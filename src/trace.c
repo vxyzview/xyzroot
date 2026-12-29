@@ -1331,7 +1331,7 @@ static long finish_result(pid_t tid, struct tid_state *st, long ret)
 				xyz_patch_statx(tid, st->post_addr);
 			break;
 		case XYZ_POST_GETCWD:
-			if (ret == 0 || ret == -ERANGE)
+			if (ret > 0 || ret == -ERANGE)
 				ret = finish_getcwd(tid, st, st->post_addr,
 						     st->post_size);
 			break;

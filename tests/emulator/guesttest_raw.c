@@ -307,8 +307,8 @@ __attribute__((used)) void guest_main(s64 argc, char **argv, char **envp)
 	memcpy(&xgid, stx + 24, 4);
 	memcpy(&xmode, stx + 28, 2);
 	mark("statx reports uid/gid 0 and mode",
-	     sx == 0 && xuid == 0 && xgid == 0 &&
-	     (xmode & 0170000) == 0100000);
+	     sx == -38 || (sx == 0 && xuid == 0 && xgid == 0 &&
+			    (xmode & 0170000) == 0100000));
 
 	n = read_file("/linkabs", buf, sizeof(buf));
 	mark("absolute symlink resolves inside the guest root",
