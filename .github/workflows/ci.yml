@@ -51,6 +51,7 @@ jobs:
 
       - name: Benchmark (native, chroot, proot, tawcroot, xyzroot)
         run: |
+          set -o pipefail
           mkdir -p bench
           TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
             tests/bench.sh "$PWD/build/host/xyzroot" 5 | tee bench/host-x86_64.txt
@@ -188,6 +189,7 @@ jobs:
 
       - name: Benchmark (native, chroot, proot, tawcroot, xyzroot)
         run: |
+          set -o pipefail
           mkdir -p bench
           TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
             tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 5 | tee bench/android-x86_64.txt

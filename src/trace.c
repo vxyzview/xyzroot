@@ -1090,7 +1090,9 @@ static void resume_plain(pid_t tid, struct tid_state *st, int sig)
 static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 {
 	struct xyz_regs regs;
-	if (xyz_getregs(tid, &regs) < 0) {
+	int gr = xyz_getregs(tid, &regs);
+	if (gr < 0) {
+		xyz_log("getregs(%d): %s", (int)tid, strerror(-gr));
 		resume_cont(tid, 0);
 		return;
 	}
@@ -1102,8 +1104,12 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 	if (handled && st->need_exit) {
 		if (st->modified) {
 			struct xyz_regs mod;
-			if (write_block_and_build_regs(tid, st, &mod) == 0)
+			int wr = write_block_and_build_regs(tid, st, &mod);
+			if (wr == 0)
 				xyz_setregs(tid, &mod);
+			else
+				xyz_log("write translated args(%d): %s",
+					 (int)tid, strerror(-wr));
 		}
 		st->in_syscall = 1;
 		resume_syscall(tid, 0);

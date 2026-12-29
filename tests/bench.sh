@@ -94,7 +94,7 @@ run_engine() { # engine workload
 		return
 		;;
 	chroot) cmd=("${CHROOT_PREFIX[@]}" chroot "$ROOT") ;;
-	proot) cmd=("$PROOT" -0 -r "$ROOT" --) ;;
+	proot) cmd=("$PROOT" -0 -r "$ROOT" -w /) ;;
 	tawcroot) cmd=("$TAWCROOT" -r "$ROOT" --) ;;
 	xyzroot) cmd=("$ENGINE" -r "$ROOT" --) ;;
 	xyzroot_ptrace) cmd=(env XYZROOT_NO_SECCOMP=1 "$ENGINE" -r "$ROOT" --) ;;
