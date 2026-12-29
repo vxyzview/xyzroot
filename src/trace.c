@@ -1949,6 +1949,7 @@ static int systrap_handle(void *ucp, pid_t tid)
 	 * value 0), so the vfork parent is never left sleeping on an exec
 	 * that we perform in-process. */
 	int nr = (int)xyz_regs_nr(&regs);
+	XYZ_DBG("systrap: enter nr=%d", nr);
 	if (nr == SYS_clone) {
 		unsigned long flags = xyz_regs_arg(&regs, 0);
 		if (flags & CLONE_VFORK) {
@@ -1976,6 +1977,7 @@ static int systrap_handle(void *ucp, pid_t tid)
 	if (nr == SYS_clone3) {
 		/* Let libc fall back to clone(), whose CLONE_VFORK path
 		 * is converted into a fork-like clone above. */
+		XYZ_DBG("systrap: clone3 -> ENOSYS");
 		xyz_uc_set_ret(ucp, -ENOSYS);
 		return 0;
 	}
@@ -2072,6 +2074,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 {
 	(void)sig;
 	(void)si;
+	XYZ_DBG("systrap: sigsys");
 	unsigned long guest_tls = xyz_tls_get();
 	xyz_tls_set(g_engine_tls);
 	pid_t me = (pid_t)xyz_raw_syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
