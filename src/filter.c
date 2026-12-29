@@ -231,9 +231,6 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 #ifdef SYS_brk
 			SYS_brk,
 #endif
-#ifdef SYS_rt_sigaction
-			SYS_rt_sigaction,
-#endif
 #ifdef SYS_rt_sigprocmask
 			SYS_rt_sigprocmask,
 #endif
@@ -389,6 +386,17 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 		prog[n++] = (struct sock_filter)BPF_JUMP(
 			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_vfork,
 			0, 1);
+		prog[n++] = (struct sock_filter)BPF_STMT(
+			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+#endif
+#ifdef SYS_rt_sigaction
+		/* Track guest signal handlers so in-process exec can reset
+		 * caught dispositions like the kernel's execve does. */
+		if (n + 2 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K,
+			(unsigned int)SYS_rt_sigaction, 0, 1);
 		prog[n++] = (struct sock_filter)BPF_STMT(
 			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
 #endif

@@ -158,6 +158,8 @@ static struct xyz_ip_range g_exec_ranges[64];
 static int g_exec_range_count;
 static int g_systrap_lock;
 static pid_t g_systrap_lock_owner;
+static unsigned char g_guest_sig_dirty[65];
+static stack_t g_systrap_ss;
 static struct sigaction g_saved_sigsys;
 static int g_have_saved_sigsys;
 static unsigned long g_st_argv[1024];
@@ -1938,6 +1940,7 @@ static int setup_systrap_handler(void)
 		return err;
 	}
 	g_have_saved_sigsys = 1;
+	g_systrap_ss = ss;
 	return 0;
 }
 
@@ -2059,6 +2062,21 @@ static int systrap_handle(void *ucp, pid_t tid)
 	}
 #endif
 
+	if (nr == SYS_rt_sigaction) {
+		int signum = (int)xyz_regs_arg(&regs, 0);
+		if (signum > 0 &&
+		    signum < (int)sizeof(g_guest_sig_dirty))
+			g_guest_sig_dirty[signum] = 1;
+		long r = xyz_raw_syscall((long)SYS_rt_sigaction,
+			(long)xyz_regs_arg(&regs, 0),
+			(long)xyz_regs_arg(&regs, 1),
+			(long)xyz_regs_arg(&regs, 2),
+			(long)xyz_regs_arg(&regs, 3),
+			(long)xyz_regs_arg(&regs, 4),
+			(long)xyz_regs_arg(&regs, 5));
+		xyz_uc_set_ret(ucp, r);
+		return 0;
+	}
 	int handled = prepare_syscall(tid, st, &regs);
 	if (!handled) {
 		xyz_uc_set_ret(ucp, -ENOSYS);
@@ -2145,6 +2163,29 @@ static int systrap_handle(void *ucp, pid_t tid)
 	return 0;
 }
 
+static void reset_guest_signals(void)
+{
+	for (int sig = 1; sig < (int)sizeof(g_guest_sig_dirty); sig++) {
+		if (!g_guest_sig_dirty[sig])
+			continue;
+		g_guest_sig_dirty[sig] = 0;
+		if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSYS)
+			continue;
+		struct sigaction old;
+		if (sigaction(sig, NULL, &old) != 0)
+			continue;
+		if (old.sa_handler == SIG_DFL || old.sa_handler == SIG_IGN)
+			continue;
+		struct sigaction d;
+		memset(&d, 0, sizeof(d));
+		d.sa_handler = SIG_DFL;
+		sigemptyset(&d.sa_mask);
+		sigaction(sig, &d, NULL);
+	}
+	if (g_systrap_ss.ss_size)
+		sigaltstack(&g_systrap_ss, NULL);
+}
+
 static void __attribute__((no_stack_protector))
 systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 {
@@ -2167,6 +2208,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	unsigned long jump_sp = g_systrap_jump_sp;
 	__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
 	if (do_jump) {
+		reset_guest_signals();
 		xyz_systrap_restore_mask();
 		/* A fresh exec starts with no thread pointer; the new loader
 		 * or libc initializes its own TLS. */

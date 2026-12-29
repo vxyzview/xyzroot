@@ -43,6 +43,7 @@ no() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf ' 
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/dyntest" "$HERE/fixtures/dyntest.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/sigreset" "$HERE/fixtures/sigreset.c" || exit 2
 HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
 	HAVE_STATIC_PIE=1
@@ -73,6 +74,7 @@ printf 'bind-data\n' > "$BINDDIR/f"
 cp "$FIX/dyntest" "$ROOT/bin/dyntest"
 cp "$FIX/threadtest" "$ROOT/bin/threadtest"
 cp "$FIX/dirtest" "$ROOT/bin/dirtest"
+cp "$FIX/sigreset" "$ROOT/bin/sigreset"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 
 # Copy every shared library the dynamic fixtures need, at the same paths
@@ -95,6 +97,7 @@ copy_deps() {
 copy_deps "$FIX/dyntest"
 copy_deps "$FIX/dirtest"
 copy_deps "$FIX/threadtest"
+copy_deps "$FIX/sigreset"
 
 OUTFILE="$WORK/out"
 ERRFILE="$WORK/err"
@@ -270,6 +273,9 @@ expect_contains "argv[0] preserved for dynamic ELF" "dyn argv0=custom0 argc=1" "
 run_engine -r "$ROOT" -- /bin/sh -c 'cd /bin; ./dyntest relarg'
 expect_contains "relative dynamic exec" "dyn argv0=./dyntest argc=2" "$OUT"
 expect_contains "relative dynamic exec cwd" "dyn cwd=/bin" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/sigreset
+expect_eq "exec resets caught signal handlers" "sigreset-ok" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/sh -c 'i=0; while [ $i -lt 10 ]; do /bin/sh -c "echo reuse-$i" || exit 1; i=$((i+1)); done'
 expect_eq "repeated same-binary exec" $'reuse-0
