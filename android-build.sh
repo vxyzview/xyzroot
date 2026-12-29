@@ -22,8 +22,19 @@ here=$(cd "$(dirname "$0")" && pwd)
 api=${ANDROID_API:-26}
 
 toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
-readelf="$toolchain/llvm-readelf"
-[ -x "$readelf" ] || { echo "xyzroot: missing $readelf" >&2; exit 1; }
+readelf=""
+if [ -x "$toolchain/llvm-readelf" ]; then
+	readelf="$toolchain/llvm-readelf"
+elif [ -x "$toolchain/llvm-readobj" ]; then
+	# llvm-readelf is a symlink to llvm-readobj in newer NDKs; use it
+	# directly if extraction dropped the symlink.
+	readelf="$toolchain/llvm-readobj"
+elif command -v readelf >/dev/null 2>&1; then
+	readelf=$(command -v readelf)
+else
+	echo "xyzroot: no readelf/llvm-readelf found" >&2
+	exit 1
+fi
 
 sources=("$here"/src/*.c)
 

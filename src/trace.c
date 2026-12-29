@@ -468,13 +468,53 @@ static int is_glibc_loader(const char *interp)
 }
 
 /*
+ * /proc/self/exe and /proc/self/fd/N are magic in the *tracee*.  Reading them
+ * from the tracer's own /proc/self would describe the tracer (which is a
+ * different program, e.g. a dynamic host binary).  Resolve them against the
+ * tracee's pid and turn the result into a stable guest path.  Returns 1 when
+ * the path was concretized.
+ */
+static int concretize_exec_path(pid_t tid, const char *guest_path,
+				 char *out_guest, size_t cap)
+{
+	const char *suffix = NULL;
+	char proc_path[128];
+
+	if (strcmp(guest_path, "/proc/self/exe") == 0 ||
+	    strcmp(guest_path, "/proc/thread-self/exe") == 0) {
+		snprintf(proc_path, sizeof(proc_path), "/proc/%d/exe", (int)tid);
+	} else if (strncmp(guest_path, "/proc/self/fd/", 14) == 0) {
+		suffix = guest_path + 14;
+		snprintf(proc_path, sizeof(proc_path), "/proc/%d/fd/%s",
+			 (int)tid, suffix);
+	} else if (strncmp(guest_path, "/proc/thread-self/fd/", 22) == 0) {
+		suffix = guest_path + 22;
+		snprintf(proc_path, sizeof(proc_path), "/proc/%d/fd/%s",
+			 (int)tid, suffix);
+	} else {
+		return 0;
+	}
+
+	char target[XYZ_PATH_MAX];
+	ssize_t n = readlink(proc_path, target, sizeof(target) - 1);
+	if (n <= 0)
+		return 0;
+	target[n] = '\0';
+	if (target[0] != '/')
+		return 0;
+	if (xyz_map_host_to_guest(target, out_guest, cap) != 0)
+		return 0;
+	return 1;
+}
+
+/*
  * Builds an exec block for a script or a dynamically linked ELF.
  * Returns 1 if the block was attached (argv rewritten), 0 to fall back to
  * plain path translation, negative errno on a hard failure.
  */
 static int prepare_exec_block(pid_t tid, struct tid_state *st,
 			       const struct xyz_sc_info *info,
-			       const char *cwd, unsigned long path_ptr,
+			       const char *cwd, const char *guest_path,
 			       const struct xyz_resolved *res,
 			       unsigned long argv_arg)
 {
@@ -513,7 +553,7 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 
 	/* Strings placed in the block, in order.  ires.host is always last so
 	 * its offset is recorded as the translated exec path. */
-	const char *strs[4];
+	const char *strs[5];
 	int nstr = 0;
 	int interp_idx = nstr;
 	strs[nstr++] = interp;
@@ -527,6 +567,8 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 		opt_idx = nstr;
 		strs[nstr++] = "--argv0";
 	}
+	int guest_idx = nstr;
+	strs[nstr++] = guest_path;
 	int host_idx = nstr;
 	strs[nstr++] = ires.host;
 
@@ -547,7 +589,7 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 		return -ENOMEM;
 	}
 
-	size_t str_off[4];
+	size_t str_off[5];
 	size_t off = 0;
 	for (int i = 0; i < nstr; i++) {
 		str_off[i] = off;
@@ -566,8 +608,8 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 			slots[n].off = str_off[arg_idx];
 			n++;
 		}
-		slots[n].is_block = 0;
-		slots[n].abs = path_ptr;
+		slots[n].is_block = 1;
+		slots[n].off = str_off[guest_idx];
 		n++;
 		for (int i = 1; i < orig_argc; i++) {
 			slots[n].is_block = 0;
@@ -579,12 +621,17 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 			slots[n].is_block = 1;
 			slots[n].off = str_off[opt_idx];
 			n++;
-			slots[n].is_block = 0;
-			slots[n].abs = orig_argc > 0 ? orig_argv[0] : path_ptr;
+			if (orig_argc > 0) {
+				slots[n].is_block = 0;
+				slots[n].abs = orig_argv[0];
+			} else {
+				slots[n].is_block = 1;
+				slots[n].off = str_off[guest_idx];
+			}
 			n++;
 		}
-		slots[n].is_block = 0;
-		slots[n].abs = path_ptr;
+		slots[n].is_block = 1;
+		slots[n].off = str_off[guest_idx];
 		n++;
 		for (int i = 1; i < orig_argc; i++) {
 			slots[n].is_block = 0;
@@ -784,9 +831,23 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 			if (is_exec) {
 				unsigned long argv_arg =
 					(id == XYZ_SC_execve) ? 1 : 2;
+				char concrete[XYZ_PATH_MAX];
+				if (res.passthrough &&
+				    concretize_exec_path(tid, guest_path[i],
+							  concrete,
+							  sizeof(concrete)) == 1) {
+					struct xyz_resolved cres;
+					if (xyz_resolve("/", concrete, 1,
+							 &cres) == 0) {
+						copy_str(guest_path[i],
+							  sizeof(guest_path[i]),
+							  concrete);
+						res = cres;
+					}
+				}
 				int pr = prepare_exec_block(tid, st, info, cwd,
-							     ptr, &res,
-							     argv_arg);
+							     guest_path[i],
+							     &res, argv_arg);
 				if (pr < 0) {
 					st->force_error = pr;
 					break;
