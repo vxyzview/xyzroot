@@ -1669,6 +1669,58 @@ static int capture_exec_ranges(void)
 	return g_exec_range_count > 0 ? 0 : -EINVAL;
 }
 
+static void dbg_hex_line(const char *tag, unsigned long a,
+			  unsigned long b, unsigned long c)
+{
+	char buf[200];
+	size_t pos = 0;
+	while (*tag && pos < 30)
+		buf[pos++] = *tag++;
+	buf[pos++] = ' ';
+	unsigned long vals[3] = { a, b, c };
+	for (int k = 0; k < 3; k++) {
+		unsigned long v = vals[k];
+		char tmp[24];
+		int n = 0;
+		do {
+			int d = (int)(v & 15);
+			tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+			v >>= 4;
+		} while (v && n < (int)sizeof(tmp));
+		while (n > 0)
+			buf[pos++] = tmp[--n];
+		buf[pos++] = ' ';
+	}
+	buf[pos++] = '\n';
+	xyz_raw_syscall(SYS_write, 2, (long)buf, (long)pos, 0, 0, 0);
+}
+
+static void debug_crash_handler(int sig, siginfo_t *si, void *ucp)
+{
+	ucontext_t *uc = (ucontext_t *)ucp;
+#if defined(__aarch64__)
+	unsigned long pc = (unsigned long)uc->uc_mcontext.pc;
+	unsigned long sp = (unsigned long)uc->uc_mcontext.sp;
+	unsigned long lr = (unsigned long)uc->uc_mcontext.regs[30];
+	unsigned long x6 = (unsigned long)uc->uc_mcontext.regs[6];
+	unsigned long x1 = (unsigned long)uc->uc_mcontext.regs[1];
+#elif defined(__x86_64__)
+	unsigned long pc = (unsigned long)uc->uc_mcontext.gregs[REG_RIP];
+	unsigned long sp = (unsigned long)uc->uc_mcontext.gregs[REG_RSP];
+	unsigned long lr = 0, x6 = 0, x1 = 0;
+#else
+	unsigned long pc = 0, sp = 0, lr = 0, x6 = 0, x1 = 0;
+#endif
+	dbg_hex_line("CRASH addr=", (unsigned long)si->si_addr, pc, sp);
+	dbg_hex_line("CRASH lr=", lr, (unsigned long)sig,
+		      (unsigned long)si->si_code);
+	dbg_hex_line("CRASH x6=", x6, x1,
+		      (unsigned long)xyz_raw_syscall(SYS_getpid, 0, 0,
+						      0, 0, 0, 0));
+	xyz_raw_syscall(SYS_exit_group, 139, 0, 0, 0, 0, 0);
+	__builtin_unreachable();
+}
+
 static int setup_systrap_handler(void)
 {
 	size_t alt_size = 256 * 1024;
@@ -1696,6 +1748,15 @@ static int setup_systrap_handler(void)
 		return err;
 	}
 	g_have_saved_sigsys = 1;
+	if (xyz_debug) {
+		struct sigaction dsa;
+		memset(&dsa, 0, sizeof(dsa));
+		dsa.sa_sigaction = debug_crash_handler;
+		dsa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+		sigfillset(&dsa.sa_mask);
+		(void)sigaction(SIGSEGV, &dsa, NULL);
+		(void)sigaction(SIGBUS, &dsa, NULL);
+	}
 	return 0;
 }
 
