@@ -146,7 +146,7 @@ run_engine() { # engine workload
 		paths) "$ROOT/bin/busybox" sh -c "$NATIVE_PATH_SCRIPT" ;;
 		redirects) "$ROOT/bin/busybox" sh -c "$NATIVE_REDIR_SCRIPT" ;;
 		find) "$ROOT/bin/busybox" sh -c "$NATIVE_FIND_SCRIPT" ;;
-		probe) "$ROOT/bin/benchprobe" ;;
+		probe) "$ROOT/bin/benchprobe" "$ROOT" ;;
 		esac
 		return
 		;;
