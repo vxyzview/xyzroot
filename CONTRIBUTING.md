@@ -12,7 +12,7 @@ proot-distro, or any other sandbox implementation.
 Explain the failure mode and the security or compatibility impact.
 - Do not weaken path confinement or identity faking to make a test pass.
 - Add a regression test whenever you fix a bug.
-- All builds must stay warning-free with `-Wall -Wextra -Werror`.
+- All builds must stay warning-free with `-Wall -Wextra -Werror -Wdeprecated-declarations`.
 
 ## Requirements
 
@@ -98,9 +98,10 @@ Update `README.md` when behavior or compatibility changes.
 5.
 Make sure no generated build artifacts are committed (`build/` is ignored).
 6.
-By contributing you agree your changes are licensed under the project's MIT License.
+By contributing you agree your changes are licensed under the project's triple license (Apache-2.0 OR MIT OR GPL-3.0-only).
 
 ## License
 
 By contributing, you agree that your contributions are licensed under the
-[MIT License](LICENSE).
+project's triple license: your choice of [Apache-2.0](LICENSE-APACHE),
+[MIT](LICENSE-MIT), or [GPL-3.0-only](LICENSE-GPL-3.0).

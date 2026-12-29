@@ -5,7 +5,7 @@
 xyzroot runs a real Linux rootfs inside an ordinary Android app — no root, no unlocked bootloader, no custom ROM. It is a clean-room implementation: no code from proot, tawcroot or proot-distro, and it is not a fork of any of them.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/vxyzview/xyzroot/ci.yml?branch=main&label=CI)](https://github.com/vxyzview/xyzroot/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Apache-2.0 OR MIT OR GPL-3.0-only](https://img.shields.io/badge/License-Apache--2.0%20OR%20MIT%20OR%20GPL--3.0--only-blue.svg)](LICENSE)
 [![C23](https://img.shields.io/badge/Language-C23-blue.svg)](#build)
 [![Android API 26+](https://img.shields.io/badge/Android-API%2026%2B-3DDC84.svg)](#supported-platforms)
 
@@ -120,7 +120,7 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52594526052](https://github.com/vxyzview/xyzroot/actions/runs/52594526052) (commit `341ba3f`, 22 jobs); the latest green run is [52596283832](https://github.com/vxyzview/xyzroot/actions/runs/52596283832) (commit `0738e75`, 22 jobs, with the host-arm32 job self-skipping on a Neoverse-V3 runner that lacks AArch32). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32.
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52597347191](https://github.com/vxyzview/xyzroot/actions/runs/52597347191) (commit `69f2a73`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
 - Host x86_64 and aarch64: unit tests; **49/49** systrap; **48/48** `PTRACE_SEIZE` fallback; **48/48** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
@@ -130,46 +130,46 @@ All tests and benchmarks run in GitHub Actions. A full green run including ARM32
 - Android/bionic x86_64 static build on the Linux kernel: **49/49** systrap, **48/48** forced ptrace.
 - Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
 - Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
-- All builds use `-Wall -Wextra -Werror`.
+- All builds use `-Wall -Wextra -Werror -Wdeprecated-declarations`.
 
 Only compilation was checked on the local aarch64 workspace; runtime verification is from GitHub Actions.
 
 ## Performance
 
-Raw 20-run medians from the latest green run ([52594526052](https://github.com/vxyzview/xyzroot/actions/runs/52594526052)), using `tests/bench.sh <xyzroot-binary> 20`:
+Raw 20-run medians from the latest full green run ([52597347191](https://github.com/vxyzview/xyzroot/actions/runs/52597347191)), using `tests/bench.sh <xyzroot-binary> 20`:
 
 **Host x86_64**
 
 | Workload | native | chroot | proot | tawcroot | xyzroot |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| startup | 3 | 10 | 7 | 4 | 4 |
-| syscalls | 9 | 15 | 12 | 9 | 9 |
-| paths | 282 | 314 | 1332.5 | 599.5 | 578.5 |
-| redirects | 11 | 17 | 220.5 | 23 | 14 |
-| find | 11 | 21.5 | 67.5 | 18.5 | 20.5 |
-| probe | 5 | 12 | 73 | 12 | 9 |
+| startup | 3 | 11 | 7 | 4 | 4 |
+| syscalls | 9 | 15 | 11 | 8 | 8 |
+| paths | 143.5 | 141.5 | 653.5 | 250 | 200.5 |
+| redirects | 11 | 17 | 215 | 21 | 13 |
+| find | 12 | 18 | 59 | 16 | 18 |
+| probe | 5 | 13 | 70 | 12 | 9 |
 
 **Host aarch64**
 
 | Workload | native | chroot | proot | xyzroot |
 | --- | ---: | ---: | ---: | ---: |
-| startup | 4 | 12 | 8 | 4 |
-| syscalls | 12 | 18 | 15 | 11 |
-| paths | 166.5 | 158.5 | 548 | 221.5 |
-| redirects | 10 | 16 | 188 | 12 |
-| find | 12 | 18 | 49 | 18 |
-| probe | 5 | 13 | 59 | 7.5 |
+| startup | 3 | 9 | 6 | 3.5 |
+| syscalls | 11 | 16 | 13 | 10 |
+| paths | 133 | 127 | 491 | 183 |
+| redirects | 9 | 14 | 179 | 11 |
+| find | 10 | 14 | 44 | 15 |
+| probe | 4 | 10 | 56.5 | 7 |
 
 **Host arm32 (AArch32 compatibility on the arm64 runner; `bench.sh` prints `arch=aarch64` because `uname -m` is the host)**
 
 | Workload | native | chroot | xyzroot |
 | --- | ---: | ---: | ---: |
 | startup | 3 | 11 | 4 |
-| syscalls | 16 | 22 | 15 |
-| paths | 163 | 156.5 | 200 |
-| redirects | 11 | 17 | 13 |
-| find | 13 | 19 | 9 |
-| probe | 5 | 13 | 8 |
+| syscalls | 16 | 21 | 14 |
+| paths | 151.5 | 145 | 190 |
+| redirects | 11 | 16 | 13 |
+| find | 12 | 16 | 8 |
+| probe | 4 | 12 | 7 |
 
 xyzroot is the fastest syscall-intercepting engine on the path-heavy workloads where all comparable sandboxes exist, and it beats `chroot` on `redirects` and `probe` on x86_64/aarch64 in this run.
 It does **not** beat native or chroot on pure path-heavy work: every intercepted path syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return.
@@ -240,4 +240,5 @@ engine's minimum target is API 26; xyzterm's current `minSdk` is 29.
 
 ## License
 
-xyzroot is licensed under the **MIT License**. See [LICENSE](LICENSE).
+xyzroot is triple-licensed under your choice of **Apache-2.0**, **MIT**, or **GPL-3.0-only**.
+See [LICENSE](LICENSE), [LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT) and [LICENSE-GPL-3.0](LICENSE-GPL-3.0).

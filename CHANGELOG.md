@@ -15,7 +15,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Six benchmark workloads, including the compiled `benchprobe` fixture.
 - Full Android emulator matrix for every supported API level and both x86_64/x86, plus debug logging and fallback modes; x86_64 default mode asserts `TracerPid: 0` on every emulator.
 - ASan/UBSan CI job.
-- MIT License and GitHub community health files.
+- Apache-2.0, MIT and GPL-3.0-only licensing and GitHub community health files.
 
 ### Changed
 
