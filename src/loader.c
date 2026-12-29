@@ -317,13 +317,6 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 		unsigned long vpage = align_down(p->p_vaddr, page);
 		unsigned long mem_end = align_up(p->p_vaddr + p->p_memsz, page);
 		unsigned long file_end = p->p_vaddr + p->p_filesz;
-		if (xyz_debug)
-			xyz_log("map dump: vaddr=%lx memsz=%lx filesz=%lx off=%lx flags=%x prot=%x",
-				 (unsigned long)p->p_vaddr,
-				 (unsigned long)p->p_memsz,
-				 (unsigned long)p->p_filesz,
-				 (unsigned long)p->p_offset,
-				 (unsigned int)p->p_flags, prot);
 
 		if (p->p_filesz > 0) {
 			unsigned long file_map_end = align_up(file_end, page);
@@ -385,10 +378,6 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 			close(fd);
 			return err;
 		}
-		if (xyz_debug)
-			xyz_log("map done: base=%lx len=%lx prot=%x",
-				 (unsigned long)(bias + vpage),
-				 (unsigned long)(mem_end - vpage), prot);
 	}
 
 	close(fd);
@@ -414,21 +403,6 @@ static int map_elf(const char *host_path, struct elf_loaded *out)
 	out->phent = eh.e_phentsize;
 	out->phnum = eh.e_phnum;
 	return 0;
-}
-
-static void dump_maps_for(const char *needle)
-{
-	if (!xyz_debug || !needle || !needle[0])
-		return;
-	FILE *f = fopen("/proc/self/maps", "r");
-	if (!f)
-		return;
-	char line[1024];
-	while (fgets(line, sizeof(line), f)) {
-		if (strstr(line, needle))
-			xyz_log("prejump map: %s", line);
-	}
-	fclose(f);
 }
 
 static int copy_string_to_stack(const char *src, unsigned long *top,
@@ -583,7 +557,6 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 	rc = map_elf(cur_host, &main_elf);
 	if (rc < 0)
 		return rc;
-	dump_maps_for("busybox");
 
 	struct elf_loaded interp_elf;
 	int has_interp = 0;
@@ -729,9 +702,6 @@ int xyz_loader_prepare(const char *host_path, const char *guest_path,
 
 	*entry_out = has_interp ? interp_elf.entry : main_elf.entry;
 	*sp_out = sp;
-	if (xyz_debug)
-		xyz_log("loader ready: entry=%lx sp=%lx",
-			 (unsigned long)*entry_out, (unsigned long)sp);
 	return 0;
 }
 
@@ -751,17 +721,57 @@ void xyz_jump_to_guest(unsigned long entry, unsigned long sp)
 #if defined(__x86_64__)
 	__asm__ volatile(
 		"mov %1, %%rsp\n\t"
-		"xor %%rbp, %%rbp\n\t"
+		"xor %%rbx, %%rbx\n\t"
+		"xor %%rcx, %%rcx\n\t"
 		"xor %%rdx, %%rdx\n\t"
+		"xor %%rsi, %%rsi\n\t"
+		"xor %%rdi, %%rdi\n\t"
+		"xor %%rbp, %%rbp\n\t"
+		"xor %%r8, %%r8\n\t"
+		"xor %%r9, %%r9\n\t"
+		"xor %%r10, %%r10\n\t"
+		"xor %%r11, %%r11\n\t"
+		"xor %%r12, %%r12\n\t"
+		"xor %%r13, %%r13\n\t"
+		"xor %%r14, %%r14\n\t"
+		"xor %%r15, %%r15\n\t"
 		"jmp *%0\n\t"
 		:
-		: "a"(entry), "D"(sp)
+		: "a"(entry), "r"(sp)
 		: "memory");
 #else
 	register unsigned long entry_reg __asm__("x16") = entry;
 	register unsigned long sp_reg __asm__("x17") = sp;
 	__asm__ volatile(
 		"mov sp, %1\n\t"
+		"mov x0, xzr\n\t"
+		"mov x1, xzr\n\t"
+		"mov x2, xzr\n\t"
+		"mov x3, xzr\n\t"
+		"mov x4, xzr\n\t"
+		"mov x5, xzr\n\t"
+		"mov x6, xzr\n\t"
+		"mov x7, xzr\n\t"
+		"mov x8, xzr\n\t"
+		"mov x9, xzr\n\t"
+		"mov x10, xzr\n\t"
+		"mov x11, xzr\n\t"
+		"mov x12, xzr\n\t"
+		"mov x13, xzr\n\t"
+		"mov x14, xzr\n\t"
+		"mov x15, xzr\n\t"
+		"mov x17, xzr\n\t"
+		"mov x18, xzr\n\t"
+		"mov x19, xzr\n\t"
+		"mov x20, xzr\n\t"
+		"mov x21, xzr\n\t"
+		"mov x22, xzr\n\t"
+		"mov x23, xzr\n\t"
+		"mov x24, xzr\n\t"
+		"mov x25, xzr\n\t"
+		"mov x26, xzr\n\t"
+		"mov x27, xzr\n\t"
+		"mov x28, xzr\n\t"
 		"mov x29, xzr\n\t"
 		"mov x30, xzr\n\t"
 		"br %0\n\t"
