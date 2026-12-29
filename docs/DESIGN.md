@@ -27,8 +27,8 @@ entry**. Reasons:
 - The Android NDK ships a complete C toolchain for all four Android ABIs
   (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`). Rust and other languages
   need extra target toolchains/linkage, and the target has to match the
-  guest rootfs ABI; a statically linked C binary is the smallest and most
-  predictable artifact.
+  guest rootfs ABI; a small C binary is the smallest and most predictable
+  artifact.
 - Only the syscall instruction and the register accessors need assembly.
   Everything else is portable C and is compiled once per ABI.
 - The shipped Android engine is a small dynamically linked executable
@@ -48,14 +48,16 @@ ptrace options (`PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK |
 PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
 PTRACE_O_TRACESECCOMP | PTRACE_O_EXITKILL`), and the child proceeds.
 
-The child tries to install our seccomp-BPF filter just before exec'ing the
-guest, then performs a probe `openat("/")`.
+The child installs our seccomp-BPF filter before `PTRACE_TRACEME` (unless
+`XYZROOT_NO_SECCOMP=1`), calls `PTRACE_TRACEME`, and raises `SIGSTOP`.
+After the tracer sets ptrace options and resumes it, the first traced syscall
+is the guest `execve` itself; no separate probe syscall is needed.
 
 | Mode | How it is chosen | Tracing strategy |
 | --- | --- | --- |
-| `MODE_SECCOMP` | probe produces `PTRACE_EVENT_SECCOMP` | only intercepted syscalls trap (`SECCOMP_RET_TRACE`); simple fake identity syscalls use `SECCOMP_RET_ERRNO` with data 0 and never stop |
-| `MODE_PTRACE` | no seccomp trap and no outer trap (filter installation unavailable) | every syscall traced with `PTRACE_SYSCALL`, still fully correct |
-| `MODE_NESTED` | probe produces a seccomp `SIGSYS` from an outer `RET_TRAP` sandbox | trace every syscall, forward the outer `SIGSYS`, re-apply translated arguments at the signal-delivery stop, bypass translation while the outer handler runs |
+| `MODE_SECCOMP` | the first `execve` stop is `PTRACE_EVENT_SECCOMP` | only intercepted syscalls trap (`SECCOMP_RET_TRACE`); simple fake identity syscalls use `SECCOMP_RET_ERRNO` with data 0 and never stop |
+| `MODE_PTRACE` | no seccomp trap and no outer trap (filter installation unavailable or `XYZROOT_NO_SECCOMP=1`) | every syscall traced with `PTRACE_SYSCALL`, still fully correct |
+| `MODE_NESTED` | the first relevant stop is a seccomp `SIGSYS` from an outer `RET_TRAP` sandbox | trace every syscall, forward the outer `SIGSYS`, re-apply translated arguments at the signal-delivery stop, bypass translation while the outer handler runs |
 
 ### Seccomp fast path (`MODE_SECCOMP`)
 
@@ -76,11 +78,26 @@ Thus `read`, `write`, `mmap`, `futex`, `clock_gettime` and every other
 syscall not in the table run natively and never enter the tracer.
 
 When the tracer receives `PTRACE_EVENT_SECCOMP` for a syscall that needs an
-argument rewrite, it modifies the saved registers, then resumes with
-`PTRACE_SYSCALL` to get the single syscall-exit stop, restores the original
-registers while keeping the return value, and resumes with `PTRACE_CONT`.
-For result-only fixups (stat/getcwd/readlink/getresuid/capget) no entry
-modification is needed; only the exit stop is used.
+argument rewrite, it modifies the saved registers and resumes the tracee with
+`PTRACE_CONT` for a path-only rewrite whose result is returned unchanged
+(`openat`, `access`, `chdir`, `execve`, ...): no syscall-exit stop is needed
+on x86_64/aarch64 because the path argument registers are caller-saved.
+Syscalls whose result must be examined or changed (`newfstatat`, `getcwd`,
+`getresuid`, `capget`, `set*id`, forced errors, cache invalidation) use
+`PTRACE_SYSCALL`, restore the original registers while keeping the return
+value, and then resume with `PTRACE_CONT`. 32-bit ABIs, and 64-bit runs with
+`XYZROOT_SAFE_REGS=1`, always take the exit stop and restore registers.
+
+`readlink`/`readlinkat` and, on 64-bit ABIs, the `stat` family are
+synthesized in the seccomp stop itself: the tracer resolves the operation,
+writes the guest-visible result into the tracee's buffer, skips the kernel
+syscall (`orig_rax`/`orig_eax = -1`) and returns the correct result value.
+That turns those common post-processed syscalls into a single stop.
+
+Linux 4.4 runs seccomp before the ptrace syscall-entry stop, whereas newer
+kernels run ptrace first. The tracer detects which order the first seccomp
+event arrived in; on seccomp-first kernels it skips the extra ptrace entry
+stop that follows a seccomp event before finishing at the real exit stop.
 
 ### Fallback (`MODE_PTRACE`)
 
@@ -261,8 +278,7 @@ syscall instruction (`svc #0`, `syscall`, `int $0x80`).
   the child's initial `SIGSTOP` is consumed (not forwarded), and the parent's
   cwd cache is copied.
 - `PTRACE_O_TRACEEXEC`: pending syscall state is dropped for the exec'ing
-  thread; cwd cache is cleared (cwd is preserved by exec, but the tid may
-  change).
+  thread; the cached guest cwd is kept (execve preserves cwd).
 - Up to 1024 concurrently traced tasks (`XYZ_MAX_TIDS`).
 - Engine exit uses `PTRACE_O_EXITKILL`, so tracees cannot survive a dead
   supervisor.
