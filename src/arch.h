@@ -305,6 +305,30 @@ static inline void xyz_uc_get_regs(void *ucp, struct xyz_regs *r)
 #endif
 }
 
+#ifndef NT_ARM_SYSTEM_CALL
+#define NT_ARM_SYSTEM_CALL 0x404
+#endif
+
+/* arm64 keeps the active syscall number in pt_regs::syscallno, separate from
+ * x8/ptrace user_regs.  Update it so the ptrace skip trick (nr = -1) works. */
+static inline int xyz_set_syscall_no(pid_t tid, long nr)
+{
+#if defined(__aarch64__)
+	int v = (int)nr;
+	struct iovec iov;
+	iov.iov_base = &v;
+	iov.iov_len = sizeof(v);
+	if (ptrace(PTRACE_SETREGSET, tid,
+		   (void *)(uintptr_t)NT_ARM_SYSTEM_CALL, &iov) < 0)
+		return -errno;
+	return 0;
+#else
+	(void)tid;
+	(void)nr;
+	return 0;
+#endif
+}
+
 static inline void xyz_uc_set_ret(void *ucp, long ret)
 {
 #if defined(__x86_64__)

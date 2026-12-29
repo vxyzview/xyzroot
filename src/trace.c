@@ -1440,6 +1440,8 @@ static void handle_seccomp_event(pid_t tid, struct tid_state *st)
 		int wr = write_block_and_build_regs(tid, st, &mod);
 		if (wr == 0) {
 			int sr = xyz_setregs(tid, &mod);
+			if (sr == 0 && xyz_regs_nr(&mod) < 0 && g_mode != MODE_NESTED)
+				(void)xyz_set_syscall_no(tid, xyz_regs_nr(&mod));
 			XYZ_DBG("setregs tid=%d rc=%d nr=%ld arg0=%lx",
 				 (int)tid, sr, xyz_regs_nr(&mod),
 				 xyz_regs_arg(&mod, 0));
@@ -1482,8 +1484,12 @@ static void handle_syscall_ptrace(pid_t tid, struct tid_state *st)
 		XYZ_DBG("  prepared handled=%d id=%d mod=%d need_exit=%d err=%d", handled, (int)st->sc_id, st->modified, st->need_exit, st->force_error);
 		if (handled && st->modified) {
 			struct xyz_regs mod;
-			if (write_block_and_build_regs(tid, st, &mod) == 0)
+			if (write_block_and_build_regs(tid, st, &mod) == 0) {
 				xyz_setregs(tid, &mod);
+				if (g_mode != MODE_NESTED && xyz_regs_nr(&mod) < 0)
+					(void)xyz_set_syscall_no(
+						tid, xyz_regs_nr(&mod));
+			}
 		}
 		st->in_syscall = 1;
 	} else {
