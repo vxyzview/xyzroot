@@ -152,6 +152,7 @@ static struct xyz_ip_range g_exec_ranges[64];
 static int g_exec_range_count;
 static int g_systrap_lock;
 static pid_t g_systrap_lock_owner;
+static pid_t g_systrap_token;
 static struct sigaction g_saved_sigsys;
 static int g_have_saved_sigsys;
 static unsigned long g_st_argv[1024];
@@ -985,8 +986,9 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 	if (st->invalidates)
 		xyz_cache_clear();
 
-	if (try_synth_readlink(tid, st, regs, info, id) ||
-	    try_synth_stat(tid, st, regs, info, id)) {
+	if (g_mode == MODE_SECCOMP &&
+	    (try_synth_readlink(tid, st, regs, info, id) ||
+	     try_synth_stat(tid, st, regs, info, id))) {
 		st->modified = 1;
 		st->need_exit = 0;
 		return 1;
@@ -1956,7 +1958,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	(void)si;
 	unsigned long guest_tls = xyz_tls_get();
 	xyz_tls_set(g_engine_tls);
-	pid_t me = (pid_t)xyz_raw_syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
+	pid_t me = g_systrap_token;
 	if (__atomic_load_n(&g_systrap_lock, __ATOMIC_ACQUIRE) &&
 	    __atomic_load_n(&g_systrap_lock_owner, __ATOMIC_RELAXED) != me)
 		__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
@@ -2038,6 +2040,7 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	g_engine_tls = xyz_tls_get();
 	xyz_mem_self = 1;
 	g_mode = MODE_SYSTRAP;
+	g_systrap_token = getpid();
 	g_restore_regs = 0;
 
 	if (capture_exec_ranges() < 0) {
