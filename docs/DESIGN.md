@@ -18,8 +18,9 @@ minimizes the number of syscalls that cross the tracer boundary.
 
 ## Language and ABI choice
 
-The implementation is **C11 (`gnu11`) plus inline assembly for raw syscall
-entry**. Reasons:
+The implementation is **C23 (`gnu23`) plus inline assembly for raw syscall
+entry**, built with **Clang/LLVM** (host builds link with LLD; Android builds
+use the NDK's Clang/LLD, currently NDK r30, the latest stable NDK). Reasons:
 
 - The core interface is the Linux syscall/register/ptrace ABI. C gives
   direct access to `struct user_regs_struct`, kernel uapi headers and exact
@@ -36,7 +37,9 @@ entry**. Reasons:
   `libdl.so`) so it can be exec'd from the app's native library directory
   without a JVM. Dynamic bionic also avoids `MADV_WIPEONFORK` assumptions
   of recent static bionic on Android 8-era kernels. `XYZROOT_STATIC=1`
-  produces static `ET_EXEC` binaries for Linux-host CI runs.
+  produces static `ET_EXEC` binaries for Linux-host CI runs; 64-bit static
+  CI engines are linked at `0x20000000` so the in-process loader can map an
+  ET_EXEC guest at the conventional `0x400000` address.
 
 No source code is taken from proot, tawcroot or proot-distro. The engine
 only uses documented kernel interfaces.

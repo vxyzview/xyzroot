@@ -22,6 +22,9 @@ jobs:
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     steps:
+      - name: Configure git
+        run: git config --global init.defaultBranch main
+
       - uses: actions/checkout@v7
 
       - name: Install Clang/LLVM and test dependencies
@@ -93,6 +96,9 @@ jobs:
     name: Android build (all four ABIs, API 26)
     runs-on: ubuntu-latest
     steps:
+      - name: Configure git
+        run: git config --global init.defaultBranch main
+
       - uses: actions/checkout@v7
 
       - name: Set up Android NDK r30
@@ -129,6 +135,9 @@ jobs:
     name: Android/bionic x86_64 build on Linux kernel (tests + benchmark)
     runs-on: ubuntu-latest
     steps:
+      - name: Configure git
+        run: git config --global init.defaultBranch main
+
       - uses: actions/checkout@v7
 
       - name: Set up Android NDK r30
@@ -190,6 +199,9 @@ jobs:
     name: Android/bionic i386 build smoke test on x86_64 kernel
     runs-on: ubuntu-latest
     steps:
+      - name: Configure git
+        run: git config --global init.defaultBranch main
+
       - uses: actions/checkout@v7
 
       - name: Set up Android NDK r30
@@ -231,6 +243,9 @@ jobs:
       matrix:
         api-level: [26, 30]
     steps:
+      - name: Configure git
+        run: git config --global init.defaultBranch main
+
       - uses: actions/checkout@v7
 
       - name: Set up Android NDK r30

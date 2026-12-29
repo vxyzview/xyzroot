@@ -5,9 +5,9 @@ a real Linux userland (for example the Debian rootfs shipped with
 [xyzterm](https://github.com/vxyzview/xyzterm)) inside an ordinary Android
 app: no root, no unlocked bootloader, no custom ROM.
 
-It is written from scratch in C11 + per-ABI syscall/register glue, using
+It is written from scratch in C23 + per-ABI syscall/register glue, using
 only kernel interfaces (seccomp-BPF, `SIGSYS`, `ptrace` as fallback,
-`/proc`). It does **not** contain code from proot, tawcroot or proot-distro,
+`/proc`), and is built with Clang/LLVM (including LLD on the host build). It does **not** contain code from proot, tawcroot or proot-distro,
 and it is not a fork of any of them.
 
 ```
@@ -84,8 +84,10 @@ seccomp-`RET_TRAP` environments, filter-install failure, and explicit
 make                 # build/host/xyzroot
 ```
 
-The host build uses the system C compiler (gcc or clang) and is used by
-the test suite.
+The host build uses **Clang** and **LLD** (`-std=gnu23`); install them with
+`apt-get install clang lld` or equivalent. It is used by the test suite
+and the Linux benchmarks.
+The Android build uses the NDK's Clang toolchain.
 
 ### Android
 
@@ -158,16 +160,23 @@ make test
 
 ### Verified results
 
-GitHub Actions run [52537165388](https://github.com/vxyzview/xyzroot/actions/runs/52537165388)
-(commit `08ca191`, all jobs green):
+GitHub Actions run [52550455878](https://github.com/vxyzview/xyzroot/actions/runs/52550455878)
+(commit `364f988`, all jobs green; both host jobs used **Ubuntu Clang
+21.1.8** and **LLD 21.1.8**, Android builds used NDK r30):
 
-- `host`: `filter unit test ok`, `path unit tests ok`; integration tests **47 passed, 0 failed** in the default in-process systrap mode (including `TracerPid: 0`), **46 passed, 0 failed** with `XYZROOT_NO_SYSTRAP=1` (`PTRACE_SEIZE` + seccomp-`RET_TRACE`), and **46 passed, 0 failed** with `XYZROOT_NO_SECCOMP=1` (pure ptrace).
+- `host` **x86_64** (`ubuntu-latest`):
+  - unit tests: `filter unit test ok`, `path unit tests ok`
+  - integration tests: **47 passed, 0 failed** in default in-process systrap mode (including the `TracerPid: 0` assertion), **46 passed, 0 failed** with `XYZROOT_NO_SYSTRAP=1` (`PTRACE_SEIZE` + seccomp-`RET_TRACE`), and **46 passed, 0 failed** with `XYZROOT_NO_SECCOMP=1` (pure ptrace).
+- `host` **aarch64** (`ubuntu-26.04-arm`):
+  - unit tests: `filter unit test ok`, `path unit tests ok`
+  - integration tests: **47 passed, 0 failed** in default in-process systrap mode (including `TracerPid: 0`), **46 passed, 0 failed** with `XYZROOT_NO_SYSTRAP=1`, and **46 passed, 0 failed** with `XYZROOT_NO_SECCOMP=1`.
 - `android-x86-64-test`: Android/bionic x86_64 static engine (linked at `0x20000000` so it does not collide with the guest at `0x400000`) on the Linux kernel: **47 passed, 0 failed** in the default in-process systrap mode (including `TracerPid: 0`), and **46 passed, 0 failed** with `XYZROOT_NO_SECCOMP=1`.
 - `android-x86-32bit-smoke`: Android/bionic i386 static engine with an i386 static guest: `GUESTTEST_OK` in both seccomp and fallback modes.
 - `android-emulator`: Android 8.0 (API 26) and Android 11 (API 30) x86_64 emulators with the **dynamic bionic** x86_64 engine and a freestanding raw-syscall guest: `GUESTTEST_OK`, `XYZROOT_REMOTE_EXIT=0`, `EMULATOR_TEST_OK` in both the default in-process mode and the forced ptrace fallback.
 - `android-build`: all four ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) built and verified in dynamic (shipping) and static (Linux-host CI) modes at API 26; the freestanding x86_64 emulator guest and static i386 guest fixtures compiled with `-Werror`.
 
-Local build checks on this arm64 host (compile only; tests and benchmarks were run in GitHub Actions as requested): `make host` and `./android-build.sh` for all four ABIs in dynamic and static modes complete without warnings.
+All tests and benchmarks were run in GitHub Actions.  Only compilation was checked on
+the local aarch64 workspace.
 
 ## Continuous integration (GitHub Actions)
 
@@ -175,92 +184,121 @@ Local build checks on this arm64 host (compile only; tests and benchmarks were r
 
 | Job | What it verifies |
 | --- | --- |
-| `host` | Host x86_64 build; both unit test binaries; the end-to-end tests in default in-process systrap mode (`TracerPid: 0` check), `PTRACE_SEIZE` seccomp fallback and forced ptrace fallback; benchmarks native, chroot, proot, tawcroot and xyzroot. |
-| `android-build` | Installs Android NDK r30; builds all four ABIs in dynamic (shipping) and static (Linux-host CI) modes at API 26; verifies every output's ELF type and interpreter; compiles the freestanding x86_64 emulator guest and static i386 guest fixtures with `-Werror`. |
+| `host` (x86_64 and aarch64) | Builds with Clang 21/LLD 21 and C23; runs both unit test binaries; runs the end-to-end tests in default in-process systrap mode (`TracerPid: 0` check), `PTRACE_SEIZE` seccomp-TRACE fallback and pure-ptrace fallback; benchmarks native, chroot, proot, tawcroot (x86_64 only) and xyzroot. |
+| `android-build` | Installs Android NDK r30 (latest stable; r31 is beta); builds all four ABIs in dynamic (shipping) and static (Linux-host CI) modes at API 26; verifies every output's ELF type and interpreter; compiles the freestanding x86_64 emulator guest and static i386 guest fixtures with `-Werror`. |
 | `android-x86-64-test` | Builds the Android/bionic x86_64 static engine on the Linux kernel and runs the full suite in both in-process systrap mode (`TracerPid: 0`) and forced ptrace fallback; benchmarks native, chroot, proot, tawcroot and xyzroot. |
 | `android-x86-32bit-smoke` | Builds and runs the Android/bionic i386 static engine with an i386 static guest on the x86_64 kernel in both modes. |
 | `android-emulator` | Boots Android 8.0 (API 26) and Android 11 (API 30) x86_64 emulators and runs the dynamic Android x86_64 engine with a freestanding raw-syscall x86_64 guest in both modes. The guest has no libc so it runs on Android 8.0 kernels where static bionic aborts on `MADV_WIPEONFORK` and distro musl may require AVX2. |
 
-All jobs use the Node 24 action releases, and artifacts are built per job instead of using the artifact actions (which still emit a Node `DEP0005` warning). The emulator is started with `-no-metrics -no-snapshot` so the emulator's metrics and snapshot warnings are gone; the remaining emulator/QEMU lines (for example missing X11 libraries and Vulkan feature notices) are emitted by the upstream Android emulator binary.
-
 Benchmark results (20 interleaved runs, median ms/run) from run
-[52537165388](https://github.com/vxyzview/xyzroot/actions/runs/52537165388).
-The benchmark reports the production seccomp fast path as `xyzroot`; in this run it is the in-process `SIGSYS`/`SECCOMP_RET_TRAP` engine with **no ptrace** on both the glibc host build and the bionic x86_64 build.
+[52550455878](https://github.com/vxyzview/xyzroot/actions/runs/52550455878),
+built with Clang 21.1.8.  The benchmark reports the production mode as
+`xyzroot`: on both host architectures it is the in-process
+`SIGSYS`/`SECCOMP_RET_TRAP` engine with **no ptrace**.
 
-**Host x86_64 (glibc build, in-process systrap)**
+**Host x86_64 (Ubuntu 26.04, Clang 21.1.8, in-process systrap)**
 
 ```
+bench.sh: arch=x86_64 runs=20
 == startup: exec /bin/true (20 runs interleaved, median ms/run, ratio vs native)
 native                   3.00 ms/run  x1.00   (min 3, max 3, mean 3.00)
-chroot                   9.00 ms/run  x3.00   (min 8, max 10, mean 8.75)
-proot                    7.00 ms/run  x2.33   (min 6, max 8, mean 6.75)
-tawcroot                 3.00 ms/run  x1.00   (min 3, max 4, mean 3.15)
-xyzroot                  3.00 ms/run  x1.00   (min 3, max 3, mean 3.00)
+chroot                  10.00 ms/run  x3.33   (min 10, max 11, mean 10.15)
+proot                    7.00 ms/run  x2.33   (min 7, max 8, mean 7.15)
+tawcroot                 4.00 ms/run  x1.33   (min 4, max 5, mean 4.05)
+xyzroot                  4.00 ms/run  x1.33   (min 4, max 4, mean 4.00)
 
 == syscalls: shell loop, 5000 iterations (20 runs interleaved, median ms/run, ratio vs native)
-native                   9.00 ms/run  x1.00   (min 9, max 10, mean 9.05)
-chroot                  15.00 ms/run  x1.67   (min 14, max 15, mean 14.65)
-proot                   13.00 ms/run  x1.44   (min 13, max 14, mean 13.10)
-tawcroot                 9.00 ms/run  x1.00   (min 9, max 10, mean 9.35)
-xyzroot                  9.00 ms/run  x1.00   (min 9, max 10, mean 9.25)
+native                   8.00 ms/run  x1.00   (min 8, max 8, mean 8.00)
+chroot                  15.00 ms/run  x1.88   (min 15, max 16, mean 15.05)
+proot                   12.00 ms/run  x1.50   (min 12, max 13, mean 12.05)
+tawcroot                 9.00 ms/run  x1.12   (min 9, max 9, mean 9.00)
+xyzroot                  9.00 ms/run  x1.12   (min 9, max 9, mean 9.00)
 
 == paths: 200x cat /etc/hostname (20 runs interleaved, median ms/run, ratio vs native)
-native                 148.00 ms/run  x1.00   (min 128, max 160, mean 144.95)
-chroot                 151.00 ms/run  x1.02   (min 126, max 163, mean 149.05)
-proot                  939.50 ms/run  x6.35   (min 893, max 2770, mean 1060.05)
-tawcroot               249.00 ms/run  x1.68   (min 233, max 267, mean 249.45)
-xyzroot                211.00 ms/run  x1.43   (min 200, max 221, mean 210.10)
+native                 169.00 ms/run  x1.00   (min 133, max 806, mean 256.55)
+chroot                 161.50 ms/run  x0.96   (min 132, max 2355, mean 289.75)
+proot                  700.00 ms/run  x4.14   (min 640, max 1424, mean 757.25)
+tawcroot               298.00 ms/run  x1.76   (min 243, max 989, mean 393.70)
+xyzroot                281.00 ms/run  x1.66   (min 238, max 622, mean 327.60)
 ```
 
-**Android/bionic x86_64 static build on the Linux kernel (in-process systrap)**
+**Host aarch64 (Ubuntu 26.04 Arm64, Clang 21.1.8, in-process systrap)**
 
 ```
+bench.sh: arch=aarch64 runs=20
 == startup: exec /bin/true (20 runs interleaved, median ms/run, ratio vs native)
-native                   3.00 ms/run  x1.00   (min 3, max 4, mean 3.10)
-chroot                  10.00 ms/run  x3.33   (min 10, max 11, mean 10.40)
-proot                    7.00 ms/run  x2.33   (min 7, max 8, mean 7.05)
-tawcroot                 4.00 ms/run  x1.33   (min 4, max 6, mean 4.10)
-xyzroot                  5.00 ms/run  x1.67   (min 4, max 8, mean 4.80)
+native                   4.00 ms/run  x1.00   (min 3, max 4, mean 3.95)
+chroot                  12.00 ms/run  x3.00   (min 12, max 13, mean 12.15)
+proot                    8.00 ms/run  x2.00   (min 8, max 9, mean 8.05)
+xyzroot                  5.00 ms/run  x1.25   (min 4, max 5, mean 4.75)
 
 == syscalls: shell loop, 5000 iterations (20 runs interleaved, median ms/run, ratio vs native)
-native                   8.00 ms/run  x1.00   (min 8, max 11, mean 8.25)
-chroot                  15.00 ms/run  x1.88   (min 15, max 19, mean 15.65)
-proot                   12.00 ms/run  x1.50   (min 12, max 14, mean 12.35)
-tawcroot                 9.00 ms/run  x1.12   (min 9, max 13, mean 9.25)
-xyzroot                 11.00 ms/run  x1.38   (min 10, max 14, mean 11.55)
+native                  10.00 ms/run  x1.00   (min 10, max 11, mean 10.10)
+chroot                  19.00 ms/run  x1.90   (min 18, max 19, mean 18.75)
+proot                   15.00 ms/run  x1.50   (min 15, max 16, mean 15.05)
+xyzroot                 11.00 ms/run  x1.10   (min 11, max 12, mean 11.05)
 
 == paths: 200x cat /etc/hostname (20 runs interleaved, median ms/run, ratio vs native)
-native                 152.50 ms/run  x1.00   (min 130, max 454, mean 177.60)
-chroot                 145.50 ms/run  x0.95   (min 132, max 201, mean 151.65)
-proot                  689.50 ms/run  x4.52   (min 660, max 915, mean 731.95)
-tawcroot               264.00 ms/run  x1.73   (min 258, max 596, mean 308.25)
-xyzroot                274.50 ms/run  x1.80   (min 263, max 571, mean 317.65)
+native                 246.00 ms/run  x1.00   (min 233, max 269, mean 246.75)
+chroot                 241.50 ms/run  x0.98   (min 229, max 440, mean 251.80)
+proot                  641.50 ms/run  x2.61   (min 629, max 804, mean 651.65)
+xyzroot                319.00 ms/run  x1.30   (min 305, max 335, mean 318.95)
+```
+
+tawcroot is omitted on aarch64 because its host build currently rejects aarch64
+(`ABI=host only supports x86_64 hosts`).
+
+**Android/bionic x86_64 static build on the Linux kernel (Clang, in-process systrap)**
+
+```
+bench.sh: arch=x86_64 runs=20
+== startup: exec /bin/true (20 runs interleaved, median ms/run, ratio vs native)
+native                   4.00 ms/run  x1.00   (min 4, max 4, mean 4.00)
+chroot                  12.00 ms/run  x3.00   (min 12, max 14, mean 12.45)
+proot                    8.00 ms/run  x2.00   (min 8, max 9, mean 8.35)
+tawcroot                 5.00 ms/run  x1.25   (min 4, max 5, mean 4.95)
+xyzroot                  6.00 ms/run  x1.50   (min 5, max 8, mean 5.75)
+
+== syscalls: shell loop, 5000 iterations (20 runs interleaved, median ms/run, ratio vs native)
+native                  11.00 ms/run  x1.00   (min 11, max 12, mean 11.05)
+chroot                  19.00 ms/run  x1.73   (min 19, max 20, mean 19.20)
+proot                   16.00 ms/run  x1.45   (min 16, max 17, mean 16.05)
+tawcroot                12.00 ms/run  x1.09   (min 12, max 12, mean 12.00)
+xyzroot                 15.00 ms/run  x1.36   (min 14, max 20, mean 15.45)
+
+== paths: 200x cat /etc/hostname (20 runs interleaved, median ms/run, ratio vs native)
+native                 144.50 ms/run  x1.00   (min 139, max 165, mean 146.75)
+chroot                 144.00 ms/run  x1.00   (min 138, max 161, mean 146.00)
+proot                  765.50 ms/run  x5.30   (min 748, max 815, mean 767.10)
+tawcroot               270.00 ms/run  x1.87   (min 264, max 287, mean 271.00)
+xyzroot                281.00 ms/run  x1.94   (min 274, max 311, mean 283.25)
 ```
 
 What the numbers mean:
 
-- **Zero ptrace overhead is now real on 64-bit**: the default mode has no tracer
-  process and no ptrace attachment (`TracerPid: 0` is asserted by the test suite);
-  the guest runs in the engine process itself.
-- **xyzroot now races tawcroot.** On the host build it matched tawcroot (and
-  native) on startup and syscall-only work, and was 15% faster than tawcroot
-  on path-heavy work (211 vs 249 ms). On the bionic x86_64 build it was within
-  1-2 ms on startup/syscalls and within 4% on paths (274.5 vs 264 ms; earlier
-  runs in this series had xyzroot faster on bionic paths too, so these are
-  effectively tied). It is still much faster than proot.
-- **Native and chroot cannot be beaten for these workloads while remaining
-  transparent.** Native executes no interception at all; xyzroot must take a
-  seccomp trap, run its handler, issue the raw syscall and return through
-  `rt_sigreturn` for every translated path syscall. On the path-heavy workload
-  the host ratio is 1.43x native (148 vs 211 ms) and the bionic ratio is 1.80x
-  native (152.5 vs 274.5 ms). Getting below native would require skipping work the
-  guest requested, or using privileged kernel namespaces/chroot; unprivileged
-  user namespaces are denied here (`kernel.apparmor_restrict_unprivileged_userns=1`
-  on the GitHub runner, `EPERM` on Android).
-- **32-bit ABIs still use the ptrace engine** (`PTRACE_SEIZE` +
-  seccomp-`RET_TRACE`, with `XYZROOT_NO_SECCOMP=1` forcing pure ptrace), and
-  nested seccomp-`RET_TRAP` environments also fall back to ptrace. All four
-  ABIs and both modes remain covered by CI.
+- **Zero ptrace overhead is real on both 64-bit host ABIs.**  The default
+  mode has no tracer process and no ptrace attachment (`TracerPid: 0` is
+  asserted by the test suite on x86_64, aarch64 and the bionic x86_64 build).
+  The guest runs in the engine process itself; exec is handled by the
+  in-process ELF loader.
+- **xyzroot beats tawcroot on path-heavy work on x86_64 and ties it on
+  startup/syscall-only work** (281 vs 298 ms paths; 4 vs 4 ms startup; 9 vs
+  9 ms syscall loop).  On the bionic static CI build tawcroot was slightly
+  ahead in this run (270 vs 281 ms paths), so the two engines are in the
+  same performance class rather than one dominating every run.
+- **Native and chroot remain faster than every intercepting sandbox.**  On
+  the aarch64 runner xyzroot is 1.25x native on startup, 1.10x on the
+  syscall-only loop and 1.30x on the path workload; on x86_64 it is
+  1.33x/1.12x/1.66x.  Each translated path syscall necessarily incurs a
+  seccomp trap, `SIGSYS` delivery, the handler's own raw syscall, and
+  `rt_sigreturn`; native does none of that.  Beating native while preserving
+  syscall semantics would require skipping guest work or using privileged
+  namespaces/chroot, which are unavailable to an unprivileged Android app
+  (and are denied on the GitHub runners: `kernel.apparmor_restrict_unprivileged_userns=1`).
+- **32-bit ABIs (`armeabi-v7a`, `x86`) still use the ptrace engine** and are
+  smoke-tested; there is no native 32-bit benchmark runner, so only the two
+  64-bit ABIs (`arm64-v8a`/aarch64 and `x86_64`) have native benchmark
+  results.  The shipping Android target is arm64-v8a.
 
 ## Using xyzroot with xyzterm
 
