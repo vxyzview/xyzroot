@@ -81,7 +81,6 @@ jobs:
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r30
-          local-cache: true
 
       - name: Build all ABIs
         run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs

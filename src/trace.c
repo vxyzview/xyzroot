@@ -1352,7 +1352,11 @@ int xyz_trace_main(pid_t child)
 		}
 		if (event == PTRACE_EVENT_EXEC) {
 			clear_pending(ts);
-			ts->in_syscall = 0;
+			/* With PTRACE_SYSCALL, the execve syscall-exit stop is
+			 * delivered after the exec event, so stay in the
+			 * "expect exit" state in plain ptrace mode.  In seccomp
+			 * mode we resume with PTRACE_CONT and do not need it. */
+			ts->in_syscall = (g_mode == MODE_PTRACE) ? 1 : 0;
 			ts->phase = PH_IDLE;
 			ts->in_sigsys = 0;
 			ts->cwd_valid = 0;
