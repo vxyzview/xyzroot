@@ -102,11 +102,15 @@ The engine becomes the guest:
    guest TLS.  The handler is serialized by a process lock; `CLONE_VFORK`
    clones are converted to fork-like clones so the vfork parent is resumed
    instead of waiting for a kernel exec that never happens.
-5. A successful `execve`/`execveat` calls the loader again.  Before jumping to
-   the new image the handler releases its lock, restores the guest's signal
-   mask, restores the guest TLS pointer and then jumps to the new entry point.
-   `xyz_self_exe_host`/`xyz_self_exe_guest` track the current guest executable
-   so `/proc/self/exe` read/open/exec works without a kernel exec.
+5. A successful `execve`/`execveat` calls the loader again.  If the new image
+   is the same static ET_EXEC file already mapped (typical for a busybox shell
+   re-execing itself or an applet), the loader keeps its read-only code pages
+   and remaps only writable data/BSS; otherwise it maps a fresh image.  Before
+   jumping to the new image the handler releases its lock, restores the guest's
+   signal mask, clears the thread pointer to 0 (as a kernel exec does) and
+   then jumps to the new entry point.  `xyz_self_exe_host`/`xyz_self_exe_guest`
+   track the current guest executable so `/proc/self/exe` read/open/exec works
+   without a kernel exec.
 
 All tests run the systrap mode by default on 64-bit; `XYZROOT_NO_SYSTRAP=1`
 explicitly selects the `PTRACE_SEIZE` seccomp fallback and
@@ -119,14 +123,20 @@ ptrace engine.
 
 1. load `seccomp_data.arch`, compare against the compile-time
    `AUDIT_ARCH_*`; mismatch returns `SECCOMP_RET_KILL`;
-2. load `seccomp_data.nr`;
-3. for every syscall in the canonical table, emit a `JEQ` + `RET` pair:
+2. in `RET_TRAP` mode, check `seccomp_data.instruction_pointer` against the
+   engine's executable mappings and return `SECCOMP_RET_ALLOW` for its own
+   handler/libc code;
+3. load `seccomp_data.nr`; common non-intercepted syscalls (`read`, `write`,
+   `close`, `mmap`, `mprotect`, `munmap`, `brk`, `rt_sigaction`,
+   `rt_sigreturn`, `arch_prctl`, `futex`, `exit_group`, `getdents64`, ...)
+   return `SECCOMP_RET_ALLOW` immediately to avoid scanning the table;
+4. for every syscall in the canonical table, emit a `JEQ` + `RET` pair:
    - `SECCOMP_RET_TRACE` for syscalls whose arguments/results the tracer
      must rewrite;
    - `SECCOMP_RET_ERRNO` (data 0) for `set*id`, `setgroups`, `chown`
      family, `capset` and `getuid`/`geteuid`/`getgid`/`getegid`: the kernel
      skips the syscall and returns 0 without a ptrace stop;
-4. default `SECCOMP_RET_ALLOW`.
+5. default `SECCOMP_RET_ALLOW`.
 
 Thus `read`, `write`, `mmap`, `futex`, `clock_gettime` and every other
 syscall not in the table run natively and never enter the tracer.
