@@ -65,6 +65,14 @@ build_abi() {
 		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s)
 	if [ "$static" = "1" ]; then
 		flags+=(-static)
+		# Keep the static CI engine away from the conventional 0x400000
+		# guest ET_EXEC address so the in-process loader can map static
+		# guest binaries in the same address space.
+		case "$abi" in
+		arm64-v8a|x86_64)
+			flags+=(-Wl,--image-base=0x20000000)
+			;;
+		esac
 	fi
 	"$cc" "${flags[@]}" -o "$target" "${sources[@]}"
 
