@@ -43,25 +43,72 @@ only uses documented kernel interfaces.
 
 ## Execution modes
 
-The tracer forks a child. The child stops with `SIGSTOP`, the tracer sets
-ptrace options (`PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK |
-PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC |
-PTRACE_O_TRACESECCOMP | PTRACE_O_EXITKILL`), and the child proceeds.
+On x86_64 and aarch64 the normal path is `MODE_SYSTRAP`: there is no tracer
+process and no ptrace attachment.  `loader.c` maps the guest ELF (and its
+`PT_INTERP` loader, or a `#!` interpreter chain) into the engine process,
+builds the initial stack and auxiliary vector, installs a `SIGSYS` handler,
+installs a seccomp-BPF filter whose intercepted entries return
+`SECCOMP_RET_TRAP`, and jumps to the guest entry point.  Executed guest
+`execve`/`execveat` calls are handled by the same loader without a kernel
+exec, so the handler survives across exec.
 
-The child installs our seccomp-BPF filter first.  On 64-bit ABIs the parent
-normally attaches with `PTRACE_SEIZE` (no `PTRACE_O_TRACEEXEC`) and releases
-the child, so the first stop is the `PTRACE_EVENT_SECCOMP` for the guest
-`execve` itself and successful execs generate no ptrace exec-event stop.
-The child falls back to `PTRACE_TRACEME` + `SIGSTOP` + `PTRACE_SYSCALL`
-(with `PTRACE_O_TRACEEXEC`) on 32-bit ABIs, when a `SIGSYS` handler already
-exists (outer `RET_TRAP` sandbox), when filter installation fails, or when
+The ptrace engine remains as a fallback.  In that path the tracer forks a
+child, the child stops with `SIGSTOP`, the tracer sets ptrace options
+(`PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK |
+PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC | PTRACE_O_TRACESECCOMP |
+PTRACE_O_EXITKILL`), and the child proceeds.  The child installs the
+seccomp-BPF filter first.  On 64-bit ABIs the parent normally attaches with
+`PTRACE_SEIZE` (no `PTRACE_O_TRACEEXEC`) and releases the child, so the first
+stop is the `PTRACE_EVENT_SECCOMP` for the guest `execve` itself and
+successful execs generate no ptrace exec-event stop.  It falls back to
+`PTRACE_TRACEME` + `SIGSTOP` + `PTRACE_SYSCALL` (with
+`PTRACE_O_TRACEEXEC`) on 32-bit ABIs, when a `SIGSYS` handler already exists
+(outer `RET_TRAP` sandbox), when filter installation fails, or when
 `XYZROOT_NO_SECCOMP=1` is set.
 
 | Mode | How it is chosen | Tracing strategy |
 | --- | --- | --- |
-| `MODE_SECCOMP` | the first `execve` stop is `PTRACE_EVENT_SECCOMP` | only intercepted syscalls trap (`SECCOMP_RET_TRACE`); simple fake identity syscalls use `SECCOMP_RET_ERRNO` with data 0 and never stop |
+| `MODE_SYSTRAP` | default on x86_64/aarch64 (unless `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1`, an outer `SIGSYS` handler exists, or the initial mapping fails) | engine and guest share one process; intercepted syscalls raise `SIGSYS` via `SECCOMP_RET_TRAP` and are emulated in-process; simple fake identity syscalls use `SECCOMP_RET_ERRNO` 0 and never signal |
+| `MODE_SECCOMP` | 64-bit fallback when systrap is disabled or the initial mapping cannot be used (for example static engine at a conflicting address), or the nested path is not taken | only intercepted syscalls trap (`SECCOMP_RET_TRACE`); simple fake identity syscalls use `SECCOMP_RET_ERRNO` with data 0 and never stop |
 | `MODE_PTRACE` | no seccomp trap and no outer trap (filter installation unavailable or `XYZROOT_NO_SECCOMP=1`) | every syscall traced with `PTRACE_SYSCALL`, still fully correct |
 | `MODE_NESTED` | the first relevant stop is a seccomp `SIGSYS` from an outer `RET_TRAP` sandbox | trace every syscall, forward the outer `SIGSYS`, re-apply translated arguments at the signal-delivery stop, bypass translation while the outer handler runs |
+
+### In-process systrap mode (`MODE_SYSTRAP`)
+
+The engine becomes the guest:
+
+1. `main()` calls `xyz_try_systrap_main()` on 64-bit ABIs.  It records the
+   engine's executable mappings, saves the engine TLS pointer, allocates an
+   alternate signal stack and installs a `SIGSYS` handler.
+2. `loader.c` resolves the initial guest path, parses the ELF and `#!` chain,
+   maps `PT_LOAD` segments for the main image and its `PT_INTERP` (or static
+   PIE), builds a fresh stack containing `argc`, `argv`, `envp` and an
+   auxiliary vector derived from the engine's own auxv, and returns the guest
+   entry point and stack pointer.  `xyzroot` itself is a PIE on 64-bit, so its
+   mappings do not collide with the conventional `0x400000` ET_EXEC guest;
+   static CI engines are linked at `0x20000000` for the same reason.
+3. The engine installs the trap filter and jumps to the guest entry.  The
+   filter allows syscalls whose `seccomp_data.instruction_pointer` is in one
+   of the engine's executable mappings, so the handler can perform its own
+   path resolution and raw syscalls without recursively trapping.
+4. In the `SIGSYS` handler, the engine switches to its own TLS, reads the
+   syscall number/arguments from the signal `ucontext`, runs the shared
+   `prepare_syscall()` path resolver, executes the real syscall through a raw
+   `syscall` instruction with the translated host path, applies the shared
+   post-processing, writes the result into the ucontext, and restores the
+   guest TLS.  The handler is serialized by a process lock; `CLONE_VFORK`
+   clones are converted to fork-like clones so the vfork parent is resumed
+   instead of waiting for a kernel exec that never happens.
+5. A successful `execve`/`execveat` calls the loader again.  Before jumping to
+   the new image the handler releases its lock, restores the guest's signal
+   mask, restores the guest TLS pointer and then jumps to the new entry point.
+   `xyz_self_exe_host`/`xyz_self_exe_guest` track the current guest executable
+   so `/proc/self/exe` read/open/exec works without a kernel exec.
+
+All tests run the systrap mode by default on 64-bit; `XYZROOT_NO_SYSTRAP=1`
+explicitly selects the `PTRACE_SEIZE` seccomp fallback and
+`XYZROOT_NO_SECCOMP=1` selects pure ptrace.  32-bit ABIs always use the
+ptrace engine.
 
 ### Seccomp fast path (`MODE_SECCOMP`)
 
@@ -297,7 +344,12 @@ syscall instruction (`svc #0`, `syscall`, `int $0x80`).
 See the "Compatibility notes and limits" section of the README. The main
 ones are: fake root identity is not tracked across `setuid`; `/proc` content
 other than `getcwd`/`readlink` is not shadowed; SysV IPC is not brokered;
-the engine ABI must match the rootfs ABI; the seccomp fast path depends on
-the kernel allowing unprivileged seccomp filter installation (otherwise the
-slower ptrace fallback is used; `XYZROOT_NO_SECCOMP=1` forces the fallback
-for debugging/benchmarking).
+the engine ABI must match the rootfs ABI; both the in-process systrap mode
+and the seccomp fast path depend on the kernel allowing unprivileged seccomp
+filter installation (otherwise the slower ptrace fallback is used;
+`XYZROOT_NO_SECCOMP=1` forces the fallback for debugging/benchmarking, and
+`XYZROOT_NO_SYSTRAP=1` forces the `PTRACE_SEIZE` seccomp path).  In
+`MODE_SYSTRAP` the guest shares the engine's address space and process, so
+its `/proc/self/cmdline`, `/proc/self/status` and `/proc/self/maps` describe
+the engine process; `/proc/self/exe` and `/proc/self/cwd` are translated by
+the engine.
