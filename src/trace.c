@@ -1717,6 +1717,19 @@ static void debug_crash_handler(int sig, siginfo_t *si, void *ucp)
 	dbg_hex_line("CRASH x6=", x6, x1,
 		      (unsigned long)xyz_raw_syscall(SYS_getpid, 0, 0,
 						      0, 0, 0, 0));
+	/* Print the process maps (debug only). */
+	long fd = xyz_raw_syscall(SYS_openat, AT_FDCWD,
+				   (long)"/proc/self/maps",
+				   O_RDONLY, 0, 0, 0);
+	if (fd >= 0) {
+		char mbuf[8192];
+		long n = xyz_raw_syscall(SYS_read, fd, (long)mbuf,
+					  sizeof(mbuf) - 1, 0, 0, 0);
+		if (n > 0)
+			xyz_raw_syscall(SYS_write, 2, (long)mbuf, n,
+					 0, 0, 0);
+		xyz_raw_syscall(SYS_close, fd, 0, 0, 0, 0, 0);
+	}
 	xyz_raw_syscall(SYS_exit_group, 139, 0, 0, 0, 0, 0);
 	__builtin_unreachable();
 }
