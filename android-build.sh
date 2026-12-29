@@ -8,26 +8,34 @@
 #
 # Usage: android-build.sh <NDK dir> <output dir>
 #
-# The engine is a static executable; it is named libxyzroot.so so Android's
+# The engine is a normal Android executable named libxyzroot.so so Android's
 # package extractor ships it with the APK and the app can exec it directly.
-# Android 8.0 (API 26) is the minimum target.
+# By default it is dynamically linked against the device's bionic (the normal
+# Android executable layout, and the only one that works on older kernels:
+# modern static bionic aborts with "arc4random data MADV_WIPEONFORK failed" on
+# kernels before MADV_WIPEONFORK, i.e. many Android 8 devices).
+#
+# Set XYZROOT_STATIC=1 to build static ET_EXEC binaries instead (useful for
+# running the bionic build on a Linux host in CI; not the Android default).
 #
 # Set XYZROOT_LEGACY_NAME=1 to also write libtawcroot.so (a drop-in name for
 # apps that still hard-code the old engine filename).
+#
+# Android 8.0 (API 26) is the minimum target.
 set -euo pipefail
 
 ndk=$(cd "${1:?the NDK directory}" && pwd)
 out=${2:?the output directory}
 here=$(cd "$(dirname "$0")" && pwd)
 api=${ANDROID_API:-26}
+static=${XYZROOT_STATIC:-0}
 
 toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 readelf=""
 if [ -x "$toolchain/llvm-readelf" ]; then
 	readelf="$toolchain/llvm-readelf"
 elif [ -x "$toolchain/llvm-readobj" ]; then
-	# llvm-readelf is a symlink to llvm-readobj in newer NDKs; use it
-	# directly if extraction dropped the symlink.
+	# llvm-readelf is a symlink to llvm-readobj in newer NDKs.
 	readelf="$toolchain/llvm-readobj"
 elif command -v readelf >/dev/null 2>&1; then
 	readelf=$(command -v readelf)
@@ -48,23 +56,41 @@ build_abi() {
 	fi
 	mkdir -p "$out/$abi"
 	local target="$out/$abi/libxyzroot.so"
-	echo "  [$abi] -> $target"
-	"$cc" -static -O2 -std=gnu11 -Wall -Wextra -Werror \
-		-fno-strict-aliasing -fno-omit-frame-pointer \
-		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s \
-		-o "$target" "${sources[@]}"
+	local mode="dynamic"
+	[ "$static" = "1" ] && mode="static"
+	echo "  [$abi] ($mode) -> $target"
 
-	# The binary must be a static executable (no PT_INTERP) for these ABIs.
-	local type entry
-	type=$("$readelf" -h "$target" | awk '/Type:/ {print $2}')
-	entry=$("$readelf" -h "$target" | awk '/Entry point/ {print $4}')
-	if [ "$type" != "EXEC" ] || [ -z "$entry" ]; then
-		echo "xyzroot: $target is not a static executable (type=$type entry=$entry)" >&2
-		exit 1
+	local flags=(-O2 -std=gnu11 -Wall -Wextra -Werror
+		-fno-strict-aliasing -fno-omit-frame-pointer
+		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s)
+	if [ "$static" = "1" ]; then
+		flags+=(-static)
 	fi
-	if "$readelf" -l "$target" | grep -q 'INTERP'; then
-		echo "xyzroot: $target has a PT_INTERP segment (not static)" >&2
-		exit 1
+	"$cc" "${flags[@]}" -o "$target" "${sources[@]}"
+
+	# Verify the ELF shape for the selected mode.
+	local type
+	type=$("$readelf" -h "$target" | awk '/Type:/ {print $2}')
+	if [ "$static" = "1" ]; then
+		if [ "$type" != "EXEC" ] || "$readelf" -l "$target" | grep -q 'INTERP'; then
+			echo "xyzroot: $target is not a static ET_EXEC (type=$type)" >&2
+			exit 1
+		fi
+	else
+		local interp
+		interp=$("$readelf" -l "$target" | grep 'Requesting program interpreter' || true)
+		if [ -z "$interp" ]; then
+			echo "xyzroot: $target is missing PT_INTERP (not a dynamic Android executable)" >&2
+			exit 1
+		fi
+		case "$interp" in
+		*"/system/bin/linker"*)
+			;;
+		*)
+			echo "xyzroot: $target has unexpected interpreter: $interp" >&2
+			exit 1
+			;;
+		esac
 	fi
 	chmod 755 "$target"
 

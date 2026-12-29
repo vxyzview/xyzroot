@@ -31,9 +31,12 @@ entry**. Reasons:
   predictable artifact.
 - Only the syscall instruction and the register accessors need assembly.
   Everything else is portable C and is compiled once per ABI.
-- The engine is a static executable (`ET_EXEC`, no `PT_INTERP`) so it can be
-  exec'd from the app's native library directory without a JVM or Android
-  runtime.
+- The shipped Android engine is a small dynamically linked executable
+  (`PT_INTERP` = `/system/bin/linker64`/`linker`, `DT_NEEDED` = `libc.so`,
+  `libdl.so`) so it can be exec'd from the app's native library directory
+  without a JVM. Dynamic bionic also avoids `MADV_WIPEONFORK` assumptions
+  of recent static bionic on Android 8-era kernels. `XYZROOT_STATIC=1`
+  produces static `ET_EXEC` binaries for Linux-host CI runs.
 
 No source code is taken from proot, tawcroot or proot-distro. The engine
 only uses documented kernel interfaces.

@@ -1,16 +1,27 @@
 #!/usr/bin/env bash
-# Rough on-device benchmark for xyzroot.
+# Benchmark xyzroot against native, chroot, proot and tawcroot.
 #
 # Usage: tests/bench.sh <path to xyzroot> [runs]
 #
-# Compares the same static busybox workload run natively and inside
-# xyzroot.  Run it on the target device for representative numbers; inside
-# another seccomp sandbox the engine falls back to nested compatibility
-# mode and the numbers are not the production fast path.
+# Environment:
+#   TAWCROOT=path   tawcroot binary to compare with (optional)
+#   PROOT=path      proot binary (default: proot from PATH, optional)
+#   BUSYBOX=path   static busybox (default: /usr/bin/busybox or /bin/busybox)
+#   RUNS=n           number of repetitions per engine (default: 5)
+#
+# Workloads (all run the same static busybox inside the rootfs):
+#   startup   /bin/true
+#   syscalls  sh loop with 5000 arithmetic iterations (no path lookups)
+#   paths      sh loop running `cat /etc/hostname` 200 times
+#
+# Reported values are total wall-clock milliseconds over RUNS repetitions.
+#
+# Note: chroot is run through sudo when the benchmark is not root, so its
+# startup number includes sudo's own overhead.
 set -u
 
 ENGINE=${1:?usage: bench.sh <xyzroot binary> [runs]}
-RUNS=${2:-5}
+RUNS=${2:-${RUNS:-5}}
 ENGINE=$(cd "$(dirname "$ENGINE")" && pwd)/$(basename "$ENGINE")
 
 BUSYBOX=${BUSYBOX:-}
@@ -21,9 +32,13 @@ if [ -z "$BUSYBOX" ]; then
 fi
 [ -n "$BUSYBOX" ] || { echo "bench.sh: set BUSYBOX=..." >&2; exit 2; }
 
+PROOT=${PROOT:-$(command -v proot || true)}
+TAWCROOT=${TAWCROOT:-}
+
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/xyzroot-bench.XXXXXX")
 ROOT="$WORK/rootfs"
-mkdir -p "$ROOT/bin" "$ROOT/etc"
+mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp"
+chmod 1777 "$ROOT/tmp"
 cp "$BUSYBOX" "$ROOT/bin/busybox"
 chmod 755 "$ROOT/bin/busybox"
 for a in sh cat true; do ln -sf busybox "$ROOT/bin/$a"; done
@@ -31,20 +46,19 @@ printf 'xyzroot-benchmark\n' > "$ROOT/etc/hostname"
 trap 'rm -rf "$WORK"' EXIT
 
 time_ms() { # command...
-	local t0 t1
+	local t0 t1 rc
 	t0=$(date +%s%N)
 	"$@" >/dev/null 2>&1
-	local rc=$?
+	rc=$?
 	t1=$(date +%s%N)
 	if [ $rc -ne 0 ]; then
-		echo "FAILED($rc): $*" >&2
+		echo "bench.sh: command failed (rc=$rc): $*" >&2
 		return 1
 	fi
 	echo $(( (t1 - t0) / 1000000 ))
 }
 
-# Sum of RUNS measurements.
-total_ms() {
+total_ms() { # command...
 	local sum=0 t
 	for _ in $(seq "$RUNS"); do
 		t=$(time_ms "$@") || return 1
@@ -53,28 +67,95 @@ total_ms() {
 	echo "$sum"
 }
 
-report() { # engine_ms native_ms label
-	local e=$1 n=$2
-	if [ "$n" -le 0 ]; then n=1; fi
-	local ratio
-	ratio=$(awk -v e="$e" -v n="$n" 'BEGIN { printf "%.2f", e / n }')
-	printf '%-24s xyzroot=%6d ms  native=%6d ms  ratio=x%s\n' \
-		"$3" "$e" "$n" "$ratio"
+SYSCALL_SCRIPT='i=0; while [ $i -lt 5000 ]; do i=$((i+1)); done'
+PATH_SCRIPT='i=0; while [ $i -lt 200 ]; do cat /etc/hostname > /tmp/out; i=$((i+1)); done'
+NATIVE_PATH_SCRIPT="i=0; while [ \$i -lt 200 ]; do cat '$ROOT/etc/hostname' > '$ROOT/tmp/out'; i=\$((i+1)); done"
+
+CHROOT_PREFIX=()
+CHROOT_OK=0
+if [ "$(id -u)" -eq 0 ]; then
+	CHROOT_PREFIX=()
+	CHROOT_OK=1
+elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+	CHROOT_PREFIX=(sudo -n)
+	CHROOT_OK=1
+fi
+
+run_engine() { # engine workload
+	local eng=$1 wl=$2
+	local -a cmd
+	case "$eng" in
+	native)
+		case "$wl" in
+		startup) "$ROOT/bin/busybox" true ;;
+		syscalls) "$ROOT/bin/busybox" sh -c "$SYSCALL_SCRIPT" ;;
+		paths) "$ROOT/bin/busybox" sh -c "$NATIVE_PATH_SCRIPT" ;;
+		esac
+		return
+		;;
+	chroot) cmd=("${CHROOT_PREFIX[@]}" chroot "$ROOT") ;;
+	proot) cmd=("$PROOT" -0 -r "$ROOT" --) ;;
+	tawcroot) cmd=("$TAWCROOT" -r "$ROOT" --) ;;
+	xyzroot) cmd=("$ENGINE" -r "$ROOT" --) ;;
+	xyzroot_ptrace) cmd=(env XYZROOT_NO_SECCOMP=1 "$ENGINE" -r "$ROOT" --) ;;
+	*) echo "bench.sh: unknown engine $eng" >&2; return 1 ;;
+	esac
+	case "$wl" in
+	startup) "${cmd[@]}" /bin/true ;;
+	syscalls) "${cmd[@]}" /bin/sh -c "$SYSCALL_SCRIPT" ;;
+	paths) "${cmd[@]}" /bin/sh -c "$PATH_SCRIPT" ;;
+	*) echo "bench.sh: unknown workload $wl" >&2; return 1 ;;
+	esac
 }
 
-PATH="$ROOT/bin:$PATH"
-native_start=$(total_ms "$ROOT/bin/busybox" true)
-php_start=$(total_ms "$ENGINE" -r "$ROOT" -- /bin/true)
-report "$php_start" "$native_start" "startup ($RUNS runs)"
+engines=(native)
+[ "$CHROOT_OK" = 1 ] && engines+=(chroot)
+[ -n "$PROOT" ] && engines+=(proot)
+[ -n "$TAWCROOT" ] && engines+=(tawcroot)
+engines+=(xyzroot xyzroot_ptrace)
 
-native_sys=$(total_ms "$ROOT/bin/busybox" sh -c \
-	'i=0; while [ $i -lt 5000 ]; do i=$((i+1)); done')
-php_sys=$(total_ms "$ENGINE" -r "$ROOT" -- /bin/sh -c \
-	'i=0; while [ $i -lt 5000 ]; do i=$((i+1)); done')
-report "$php_sys" "$native_sys" "shell loop ($RUNS runs)"
+engine_label() {
+	case "$1" in
+	native) echo "native" ;;
+	chroot) echo "chroot" ;;
+	proot) echo "proot" ;;
+	tawcroot) echo "tawcroot" ;;
+	xyzroot) echo "xyzroot" ;;
+	xyzroot_ptrace) echo "xyzroot (ptrace)" ;;
+	esac
+}
 
-native_path=$(total_ms "$ROOT/bin/busybox" sh -c \
-	"i=0; while [ \$i -lt 200 ]; do cat '$ROOT/etc/hostname' >/dev/null; i=\$((i+1)); done")
-php_path=$(total_ms "$ENGINE" -r "$ROOT" -- /bin/sh -c \
-	'i=0; while [ $i -lt 200 ]; do cat /etc/hostname >/dev/null; i=$((i+1)); done')
-report "$php_path" "$native_path" "200 cat runs ($RUNS runs)"
+run_workload() { # workload label
+	local wl=$1 desc=$2
+	echo
+	echo "== $wl: $desc ($RUNS runs, total ms)"
+	local base=-1
+	for eng in "${engines[@]}"; do
+		local t
+		t=$(total_ms run_engine "$eng" "$wl") || {
+			echo "$(engine_label "$eng"): FAILED"
+			exit 1
+		}
+		if [ "$base" -lt 0 ]; then
+			base=$t
+		fi
+		[ "$base" -lt 1 ] && base=1
+		local ratio
+		ratio=$(awk -v e="$t" -v n="$base" 'BEGIN { printf "%.2f", e / n }')
+		printf '%-20s %8d ms  x%-6s\n' "$(engine_label "$eng")" "$t" "$ratio"
+	done
+}
+
+if [ -z "$PROOT" ]; then
+	echo "bench.sh: proot not found; skipping proot" >&2
+fi
+if [ -z "$TAWCROOT" ]; then
+	echo "bench.sh: TAWCROOT not set; skipping tawcroot" >&2
+fi
+if [ "$CHROOT_OK" != 1 ]; then
+	echo "bench.sh: no root/sudo; skipping chroot" >&2
+fi
+
+run_workload startup "exec /bin/true"
+run_workload syscalls "shell loop, 5000 iterations"
+run_workload paths "200x cat /etc/hostname"

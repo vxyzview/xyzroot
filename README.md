@@ -96,11 +96,21 @@ build/android/jniLibs/x86/libxyzroot.so
 build/android/jniLibs/x86_64/libxyzroot.so
 ```
 
-Each file is a static ELF executable (`ET_EXEC`, no `PT_INTERP`, no dynamic
-loader). It is named `libxyzroot.so` so Android's package extractor ships
-it with the APK; the app can `exec` it directly. Set
-`XYZROOT_LEGACY_NAME=1` to also write `libtawcroot.so` (a drop-in filename
-for apps that still hard-code the old name).
+By default each file is a normal dynamically linked Android executable
+(`PT_INTERP` = `/system/bin/linker64` on 64-bit, `/system/bin/linker` on
+32-bit; `DT_NEEDED` = `libc.so`, `libdl.so`), about 40 KB. It is named
+`libxyzroot.so` so Android's package extractor ships it with the APK; the
+app can `exec` it directly.
+
+Dynamic linking against the device's bionic is deliberate: modern static
+bionic aborts on kernels before `MADV_WIPEONFORK` with
+`arc4random data MADV_WIPEONFORK failed: Invalid argument`, which breaks
+static builds on Android 8-era kernels. Set `XYZROOT_STATIC=1` to build
+static `ET_EXEC` binaries instead (useful for running a bionic build on a
+Linux host in CI).
+
+Set `XYZROOT_LEGACY_NAME=1` to also write `libtawcroot.so` (a drop-in
+filename for apps that still hard-code the old name).
 
 The NDK build uses Android API 26 (`aarch64-linux-android26-clang`,
 `armv7a-linux-androideabi26-clang`, `i686-linux-android26-clang`,
@@ -136,19 +146,21 @@ make test
 - Host glibc build (`build/host/xyzroot`): `make test` →
   `filter unit test ok (115 instructions)`, path unit tests ok,
   `46 passed, 0 failed`.
-- Android/bionic `arm64-v8a` build (clang against the NDK r30 sysroot,
-  API 26, static `ET_EXEC`, no `PT_INTERP`): the same 46 end-to-end tests →
+- Android/bionic `arm64-v8a` builds (clang against the NDK r30 sysroot,
+  API 26; both dynamic and static) pass the same 46 end-to-end tests →
   `46 passed, 0 failed`, executed on the Android device kernel.
 - All four Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`)
-  compiled and linked as static `ET_EXEC` binaries.
+  compile and link in both dynamic and static modes.
 
-**Not verified by execution on this host:** `armeabi-v7a`, `x86` and
-`x86_64` binaries were cross-compiled and inspected but not run (the build
-host is arm64). The seccomp fast path (`MODE_SECCOMP`) could not be
-exercised end-to-end on this device because the test environment itself is a
-sealed seccomp sandbox that intercepts filter installation; the engine's
-tests ran in the nested-compatibility path. The BPF filter is unit-tested
-and the shared translation/finish code is covered by the nested tests.
+**Not verified by execution on this arm64 host:** the `armeabi-v7a`,
+`x86` and `x86_64` binaries cannot run natively here. `.github/workflows/ci.yml`
+covers them: Linux x86_64 runs the host and bionic x86_64 builds through all
+46 tests (seccomp fast path and forced ptrace fallback), an i386 smoke test
+runs the bionic i386 build, and Android 8.0 / 11 emulators run the dynamic
+x86_64 Android build. The seccomp fast path could not be exercised on this
+arm64 device because the test environment itself is a sealed seccomp sandbox
+that intercepts filter installation (local tests run in the
+nested-compatibility path); CI runs it on a real Linux kernel.
 
 ## Continuous integration (GitHub Actions)
 
@@ -157,16 +169,18 @@ manually (`workflow_dispatch`):
 
 | Job | What it verifies |
 | --- | --- |
-| `host` | Host x86_64 build; both unit test binaries; the 46 end-to-end tests with the seccomp fast path and again with `XYZROOT_NO_SECCOMP=1`; benchmark in both modes. |
-| `android-build` | Installs Android NDK r30; builds all four ABIs (API 26); verifies every binary is a static `ET_EXEC` with no `PT_INTERP`; builds the static guest fixtures. |
-| `android-x86-64-test` | Runs the Android/bionic x86_64 engine on the Linux kernel through the full 46-test suite in both seccomp and fallback modes; benchmarks both. |
-| `android-x86-32bit-smoke` | Runs the Android/bionic i386 engine with a static i386 guest on the x86_64 kernel in both modes. |
-| `android-emulator` | Boots Android 8.0 (API 26) and Android 11 (API 30) x86_64 emulators and runs the static guest test in both modes. |
+| `host` | Host x86_64 build; both unit test binaries; the 46 end-to-end tests with the seccomp fast path and again with `XYZROOT_NO_SECCOMP=1`; benchmarks native, chroot, proot, tawcroot, xyzroot (seccomp) and xyzroot (forced ptrace fallback). |
+| `android-build` | Installs Android NDK r30; builds all four ABIs in dynamic (shipping) and static (Linux-host CI) modes at API 26; verifies every output's ELF type, interpreter and ABI; builds the emulator (musl) and Linux-host (bionic) static guest fixtures. |
+| `android-x86-64-test` | Runs the Android/bionic x86_64 static build on the Linux kernel through the full 46-test suite in both seccomp and fallback modes; benchmarks native, chroot, proot, tawcroot, xyzroot (seccomp) and xyzroot (ptrace). |
+| `android-x86-32bit-smoke` | Runs the Android/bionic i386 static engine with an i386 static guest on the x86_64 kernel in both modes. |
+| `android-emulator` | Boots Android 8.0 (API 26) and Android 11 (API 30) x86_64 emulators and runs the dynamic Android x86_64 engine with a static musl guest in both modes. A static bionic guest is not used on the emulator because static bionic from recent NDKs aborts on Android 8-era kernels (MADV_WIPEONFORK). |
 
 Benchmark results are uploaded as artifacts (`bench-host-x86_64`,
-`bench-android-x86-64`) and printed in the run's step summary. The `host`
-and `android-x86-64-test` jobs give real measurements of the seccomp fast
-path and the ptrace fallback on GitHub's x86_64 runners.
+`bench-android-x86-64`) and printed in the run's step summary. The
+benchmark table compares native execution, `chroot`, `proot`, `tawcroot`
+(built from the xyzterm checkout), `xyzroot` and `xyzroot` with
+`XYZROOT_NO_SECCOMP=1` on the same rootfs and the same static busybox
+workloads.
 
 ## Using xyzroot with xyzterm
 
@@ -236,7 +250,7 @@ ABIs if you want to ship them. The engine's `minSdk` footprint is 26
 | `tests/fixtures/` | small C guest programs used by the end-to-end tests |
 | `tests/emulator/` | static guest programs used by the emulator and 32-bit smoke jobs |
 | `tests/run-tests.sh` | 46 end-to-end tests |
-| `tests/bench.sh` | on-device micro-benchmark harness |
+| `tests/bench.sh` | benchmark harness comparing native, chroot, proot, tawcroot and xyzroot |
 | `android-build.sh` | builds all four Android ABIs with the NDK |
 | `.github/workflows/ci.yml` | GitHub Actions build/test/benchmark/emulator jobs |
 | `docs/DESIGN.md` | architecture and implementation notes |

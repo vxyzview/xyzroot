@@ -19,7 +19,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox-static
+          sudo apt-get install -y busybox-static proot
 
       - name: Build host engine
         run: make host
@@ -31,35 +31,37 @@ jobs:
           build/host/test_path
 
       - name: Integration tests (seccomp fast path)
-        env:
-          XYZROOT_DEBUG: "1"
         run: tests/run-tests.sh "$PWD/build/host/xyzroot"
 
       - name: Integration tests (forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
-      - name: Benchmark (seccomp fast path)
-        run: |
-          mkdir -p bench
-          tests/bench.sh "$PWD/build/host/xyzroot" 5 | tee bench/host-seccomp.txt
+      - name: Checkout xyzterm for the tawcroot benchmark
+        uses: actions/checkout@v4
+        with:
+          repository: vxyzview/xyzterm
+          path: .ci/xyzterm
+          fetch-depth: 1
 
-      - name: Benchmark (forced ptrace fallback)
+      - name: Build tawcroot (host x86_64) for the benchmark
+        run: |
+          make -s -C .ci/xyzterm/features/terminal/tawcroot/engine/tawcroot \
+            -j"$(nproc)" ABI=host UBSAN= tawcroot
+          ls -l .ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot
+
+      - name: Benchmark (native, chroot, proot, tawcroot, xyzroot)
         run: |
           mkdir -p bench
-          XYZROOT_NO_SECCOMP=1 tests/bench.sh "$PWD/build/host/xyzroot" 5 | tee bench/host-ptrace.txt
+          TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
+            tests/bench.sh "$PWD/build/host/xyzroot" 5 | tee bench/host-x86_64.txt
 
       - name: Publish benchmark summary
         if: always()
         run: |
           {
             echo "### Host x86_64 benchmark"
-            echo "Seccomp fast path:"
             echo '```'
-            cat bench/host-seccomp.txt
-            echo '```'
-            echo "Forced ptrace fallback:"
-            echo '```'
-            cat bench/host-ptrace.txt
+            cat bench/host-x86_64.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -82,44 +84,64 @@ jobs:
         with:
           ndk-version: r30
 
-      - name: Build all ABIs
+      - name: Build Android dynamic engine (all ABIs)
         run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
-      - name: Verify static ELF output for every ABI
+      - name: Build Android static engine (all ABIs, for Linux-host CI tests)
+        run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android-static/jniLibs
+
+      - name: Verify output for every ABI
         run: |
-          READELF=readelf
-          ls -l build/android/jniLibs/*/libxyzroot.so
-          for f in build/android/jniLibs/*/libxyzroot.so; do
-            echo "== $f"
-            "$READELF" -h "$f" | grep -E 'Class:|Machine:|Type:'
-            if "$READELF" -l "$f" | grep -q INTERP; then
-              echo "error: $f unexpectedly has PT_INTERP" >&2
-              exit 1
-            fi
+          ls -l build/android/jniLibs/*/libxyzroot.so build/android-static/jniLibs/*/libxyzroot.so
+          for dir in build/android/jniLibs build/android-static/jniLibs; do
+            for f in "$dir"/*/libxyzroot.so; do
+              echo "== $f"
+              readelf -h "$f" | grep -E 'Class:|Machine:|Type:'
+              if readelf -l "$f" | grep -q INTERP; then
+                echo "  interpreter present (dynamic Android build)"
+              else
+                echo "  no interpreter (static Linux-host build)"
+              fi
+            done
           done
 
-      - name: Build tiny emulator guest fixtures
+      - name: Install musl tools for the emulator guest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build emulator and Linux-host guest fixtures
         run: |
           NDK="${{ steps.ndk.outputs.ndk-path }}"
           BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p build/emulator
-          for spec in \
-            "x86_64-linux-android26-clang guesttest-x86_64 guesttest" \
-            "x86_64-linux-android26-clang child-x86_64 child" \
-            "i686-linux-android26-clang guesttest-x86 guesttest" \
-            "i686-linux-android26-clang child-x86 child" \
-            "aarch64-linux-android26-clang guesttest-arm64-v8a guesttest" \
-            "aarch64-linux-android26-clang child-arm64-v8a child"; do
-            set -- $spec
-            "$BIN/$1" -static -O2 -Wall -Wextra -Werror \
-              -o "build/emulator/$2" "tests/emulator/$3.c"
-          done
+          # Static musl guests for the Android emulator (plain Linux ABI; no bionic
+          # arc4random/MADV_WIPEONFORK dependency on Android 8 kernels).
+          musl-gcc -static -O2 -Wall -Wextra -Werror \
+            -o build/emulator/guesttest-x86_64 tests/emulator/guesttest.c
+          musl-gcc -static -O2 -Wall -Wextra -Werror \
+            -o build/emulator/child-x86_64 tests/emulator/child.c
+          # Static bionic guests for running the bionic engine builds on the Linux
+          # runner (the emulator uses the musl guests above).
+          "$BIN/x86_64-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
+            -o build/emulator/guesttest-x86_64-static tests/emulator/guesttest.c
+          "$BIN/x86_64-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
+            -o build/emulator/child-x86_64-static tests/emulator/child.c
+          "$BIN/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
+            -o build/emulator/guesttest-x86-static tests/emulator/guesttest.c
+          "$BIN/i686-linux-android26-clang" -static -O2 -Wall -Wextra -Werror \
+            -o build/emulator/child-x86-static tests/emulator/child.c
           ls -l build/emulator
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-jnilibs
           path: build/android/jniLibs/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-static-jnilibs
+          path: build/android-static/jniLibs/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -135,7 +157,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: android-jnilibs
+          name: android-static-jnilibs
           path: build/android/jniLibs
 
       - name: Restore executable bits on downloaded engine
@@ -144,7 +166,7 @@ jobs:
       - name: Install test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox-static
+          sudo apt-get install -y busybox-static proot
 
       - name: Integration tests (bionic x86_64, seccomp fast path)
         run: tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
@@ -152,28 +174,31 @@ jobs:
       - name: Integration tests (bionic x86_64, forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
 
-      - name: Benchmark (bionic x86_64, seccomp fast path)
-        run: |
-          mkdir -p bench
-          tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 5 | tee bench/android-x86_64-seccomp.txt
+      - name: Checkout xyzterm for the tawcroot benchmark
+        uses: actions/checkout@v4
+        with:
+          repository: vxyzview/xyzterm
+          path: .ci/xyzterm
+          fetch-depth: 1
 
-      - name: Benchmark (bionic x86_64, forced ptrace fallback)
+      - name: Build tawcroot (host x86_64) for the benchmark
+        run: |
+          make -s -C .ci/xyzterm/features/terminal/tawcroot/engine/tawcroot \
+            -j"$(nproc)" ABI=host UBSAN= tawcroot
+
+      - name: Benchmark (native, chroot, proot, tawcroot, xyzroot)
         run: |
           mkdir -p bench
-          XYZROOT_NO_SECCOMP=1 tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 5 | tee bench/android-x86_64-ptrace.txt
+          TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
+            tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 5 | tee bench/android-x86_64.txt
 
       - name: Publish benchmark summary
         if: always()
         run: |
           {
             echo "### Android/bionic x86_64 benchmark"
-            echo "Seccomp fast path:"
             echo '```'
-            cat bench/android-x86_64-seccomp.txt
-            echo '```'
-            echo "Forced ptrace fallback:"
-            echo '```'
-            cat bench/android-x86_64-ptrace.txt
+            cat bench/android-x86_64.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -191,7 +216,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: android-jnilibs
+          name: android-static-jnilibs
           path: build/android/jniLibs
 
       - uses: actions/download-artifact@v4
@@ -204,20 +229,21 @@ jobs:
 
       - name: Run i386 bionic engine with i386 static guesttest
         run: |
-          set -eux
           ROOT="$PWD/build/x86-rootfs"
           BIND="$PWD/build/x86-bind"
           rm -rf "$ROOT" "$BIND"
           mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND"
           chmod 1777 "$ROOT/tmp"
-          cp build/emulator/guesttest-x86 "$ROOT/bin/guesttest"
-          cp build/emulator/child-x86 "$ROOT/bin/child"
+          cp build/emulator/guesttest-x86-static "$ROOT/bin/guesttest"
+          cp build/emulator/child-x86-static "$ROOT/bin/child"
           printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
           ln -s /etc/hostname "$ROOT/linkabs"
           ln -s /etc/passwd "$ROOT/escape"
           printf 'bind-data\n' > "$BIND/f"
           chmod 755 "$ROOT/bin/guesttest" "$ROOT/bin/child"
+          echo "== seccomp fast path"
           build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
+          echo "== forced ptrace fallback"
           XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -- /bin/guesttest
 
   android-emulator:

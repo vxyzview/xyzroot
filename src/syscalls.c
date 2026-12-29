@@ -81,13 +81,19 @@ int xyz_sc_to_nr(enum xyz_sc_id id)
 #ifdef __NR_fchmodat2
 	case XYZ_SC_fchmodat2: return __NR_fchmodat2;
 #endif
-#ifdef __NR_chown
+#if defined(__NR_chown32)
+	case XYZ_SC_chown: return __NR_chown32;
+#elif defined(__NR_chown)
 	case XYZ_SC_chown: return __NR_chown;
 #endif
-#ifdef __NR_lchown
+#if defined(__NR_lchown32)
+	case XYZ_SC_lchown: return __NR_lchown32;
+#elif defined(__NR_lchown)
 	case XYZ_SC_lchown: return __NR_lchown;
 #endif
-#ifdef __NR_fchown
+#if defined(__NR_fchown32)
+	case XYZ_SC_fchown: return __NR_fchown32;
+#elif defined(__NR_fchown)
 	case XYZ_SC_fchown: return __NR_fchown;
 #endif
 #ifdef __NR_fchownat
@@ -189,49 +195,79 @@ int xyz_sc_to_nr(enum xyz_sc_id id)
 #ifdef __NR_fanotify_mark
 	case XYZ_SC_fanotify_mark: return __NR_fanotify_mark;
 #endif
-#ifdef __NR_getuid
+#if defined(__NR_getuid32)
+	case XYZ_SC_getuid: return __NR_getuid32;
+#elif defined(__NR_getuid)
 	case XYZ_SC_getuid: return __NR_getuid;
 #endif
-#ifdef __NR_geteuid
+#if defined(__NR_geteuid32)
+	case XYZ_SC_geteuid: return __NR_geteuid32;
+#elif defined(__NR_geteuid)
 	case XYZ_SC_geteuid: return __NR_geteuid;
 #endif
-#ifdef __NR_getgid
+#if defined(__NR_getgid32)
+	case XYZ_SC_getgid: return __NR_getgid32;
+#elif defined(__NR_getgid)
 	case XYZ_SC_getgid: return __NR_getgid;
 #endif
-#ifdef __NR_getegid
+#if defined(__NR_getegid32)
+	case XYZ_SC_getegid: return __NR_getegid32;
+#elif defined(__NR_getegid)
 	case XYZ_SC_getegid: return __NR_getegid;
 #endif
-#ifdef __NR_getresuid
+#if defined(__NR_getresuid32)
+	case XYZ_SC_getresuid: return __NR_getresuid32;
+#elif defined(__NR_getresuid)
 	case XYZ_SC_getresuid: return __NR_getresuid;
 #endif
-#ifdef __NR_getresgid
+#if defined(__NR_getresgid32)
+	case XYZ_SC_getresgid: return __NR_getresgid32;
+#elif defined(__NR_getresgid)
 	case XYZ_SC_getresgid: return __NR_getresgid;
 #endif
-#ifdef __NR_setuid
+#if defined(__NR_setuid32)
+	case XYZ_SC_setuid: return __NR_setuid32;
+#elif defined(__NR_setuid)
 	case XYZ_SC_setuid: return __NR_setuid;
 #endif
-#ifdef __NR_setgid
+#if defined(__NR_setgid32)
+	case XYZ_SC_setgid: return __NR_setgid32;
+#elif defined(__NR_setgid)
 	case XYZ_SC_setgid: return __NR_setgid;
 #endif
-#ifdef __NR_setreuid
+#if defined(__NR_setreuid32)
+	case XYZ_SC_setreuid: return __NR_setreuid32;
+#elif defined(__NR_setreuid)
 	case XYZ_SC_setreuid: return __NR_setreuid;
 #endif
-#ifdef __NR_setregid
+#if defined(__NR_setregid32)
+	case XYZ_SC_setregid: return __NR_setregid32;
+#elif defined(__NR_setregid)
 	case XYZ_SC_setregid: return __NR_setregid;
 #endif
-#ifdef __NR_setresuid
+#if defined(__NR_setresuid32)
+	case XYZ_SC_setresuid: return __NR_setresuid32;
+#elif defined(__NR_setresuid)
 	case XYZ_SC_setresuid: return __NR_setresuid;
 #endif
-#ifdef __NR_setresgid
+#if defined(__NR_setresgid32)
+	case XYZ_SC_setresgid: return __NR_setresgid32;
+#elif defined(__NR_setresgid)
 	case XYZ_SC_setresgid: return __NR_setresgid;
 #endif
-#ifdef __NR_setfsuid
+#if defined(__NR_setfsuid32)
+	case XYZ_SC_setfsuid: return __NR_setfsuid32;
+#elif defined(__NR_setfsuid)
 	case XYZ_SC_setfsuid: return __NR_setfsuid;
 #endif
-#ifdef __NR_setfsgid
+#if defined(__NR_setfsgid32)
+	case XYZ_SC_setfsgid: return __NR_setfsgid32;
+#elif defined(__NR_setfsgid)
 	case XYZ_SC_setfsgid: return __NR_setfsgid;
 #endif
-#ifdef __NR_setgroups
+#if defined(__NR_setgroups32)
+	case XYZ_SC_setgroups: return __NR_setgroups32;
+#elif defined(__NR_setgroups)
 	case XYZ_SC_setgroups: return __NR_setgroups;
 #endif
 #ifdef __NR_capget
@@ -321,14 +357,29 @@ int xyz_sc_from_nr(int nr)
 #ifdef __NR_fchmodat2
 	case __NR_fchmodat2: return XYZ_SC_fchmodat2;
 #endif
+#ifdef __NR_chown32
+	case __NR_chown32: return XYZ_SC_chown;
+#endif
 #ifdef __NR_chown
+#if !defined(__NR_chown32) || __NR_chown != __NR_chown32
 	case __NR_chown: return XYZ_SC_chown;
 #endif
+#endif
+#ifdef __NR_lchown32
+	case __NR_lchown32: return XYZ_SC_lchown;
+#endif
 #ifdef __NR_lchown
+#if !defined(__NR_lchown32) || __NR_lchown != __NR_lchown32
 	case __NR_lchown: return XYZ_SC_lchown;
 #endif
+#endif
+#ifdef __NR_fchown32
+	case __NR_fchown32: return XYZ_SC_fchown;
+#endif
 #ifdef __NR_fchown
+#if !defined(__NR_fchown32) || __NR_fchown != __NR_fchown32
 	case __NR_fchown: return XYZ_SC_fchown;
+#endif
 #endif
 #ifdef __NR_fchownat
 	case __NR_fchownat: return XYZ_SC_fchownat;
@@ -429,50 +480,125 @@ int xyz_sc_from_nr(int nr)
 #ifdef __NR_fanotify_mark
 	case __NR_fanotify_mark: return XYZ_SC_fanotify_mark;
 #endif
+#ifdef __NR_getuid32
+	case __NR_getuid32: return XYZ_SC_getuid;
+#endif
 #ifdef __NR_getuid
+#if !defined(__NR_getuid32) || __NR_getuid != __NR_getuid32
 	case __NR_getuid: return XYZ_SC_getuid;
 #endif
+#endif
+#ifdef __NR_geteuid32
+	case __NR_geteuid32: return XYZ_SC_geteuid;
+#endif
 #ifdef __NR_geteuid
+#if !defined(__NR_geteuid32) || __NR_geteuid != __NR_geteuid32
 	case __NR_geteuid: return XYZ_SC_geteuid;
 #endif
+#endif
+#ifdef __NR_getgid32
+	case __NR_getgid32: return XYZ_SC_getgid;
+#endif
 #ifdef __NR_getgid
+#if !defined(__NR_getgid32) || __NR_getgid != __NR_getgid32
 	case __NR_getgid: return XYZ_SC_getgid;
 #endif
+#endif
+#ifdef __NR_getegid32
+	case __NR_getegid32: return XYZ_SC_getegid;
+#endif
 #ifdef __NR_getegid
+#if !defined(__NR_getegid32) || __NR_getegid != __NR_getegid32
 	case __NR_getegid: return XYZ_SC_getegid;
 #endif
+#endif
+#ifdef __NR_getresuid32
+	case __NR_getresuid32: return XYZ_SC_getresuid;
+#endif
 #ifdef __NR_getresuid
+#if !defined(__NR_getresuid32) || __NR_getresuid != __NR_getresuid32
 	case __NR_getresuid: return XYZ_SC_getresuid;
 #endif
+#endif
+#ifdef __NR_getresgid32
+	case __NR_getresgid32: return XYZ_SC_getresgid;
+#endif
 #ifdef __NR_getresgid
+#if !defined(__NR_getresgid32) || __NR_getresgid != __NR_getresgid32
 	case __NR_getresgid: return XYZ_SC_getresgid;
 #endif
+#endif
+#ifdef __NR_setuid32
+	case __NR_setuid32: return XYZ_SC_setuid;
+#endif
 #ifdef __NR_setuid
+#if !defined(__NR_setuid32) || __NR_setuid != __NR_setuid32
 	case __NR_setuid: return XYZ_SC_setuid;
 #endif
+#endif
+#ifdef __NR_setgid32
+	case __NR_setgid32: return XYZ_SC_setgid;
+#endif
 #ifdef __NR_setgid
+#if !defined(__NR_setgid32) || __NR_setgid != __NR_setgid32
 	case __NR_setgid: return XYZ_SC_setgid;
 #endif
+#endif
+#ifdef __NR_setreuid32
+	case __NR_setreuid32: return XYZ_SC_setreuid;
+#endif
 #ifdef __NR_setreuid
+#if !defined(__NR_setreuid32) || __NR_setreuid != __NR_setreuid32
 	case __NR_setreuid: return XYZ_SC_setreuid;
 #endif
+#endif
+#ifdef __NR_setregid32
+	case __NR_setregid32: return XYZ_SC_setregid;
+#endif
 #ifdef __NR_setregid
+#if !defined(__NR_setregid32) || __NR_setregid != __NR_setregid32
 	case __NR_setregid: return XYZ_SC_setregid;
 #endif
+#endif
+#ifdef __NR_setresuid32
+	case __NR_setresuid32: return XYZ_SC_setresuid;
+#endif
 #ifdef __NR_setresuid
+#if !defined(__NR_setresuid32) || __NR_setresuid != __NR_setresuid32
 	case __NR_setresuid: return XYZ_SC_setresuid;
 #endif
+#endif
+#ifdef __NR_setresgid32
+	case __NR_setresgid32: return XYZ_SC_setresgid;
+#endif
 #ifdef __NR_setresgid
+#if !defined(__NR_setresgid32) || __NR_setresgid != __NR_setresgid32
 	case __NR_setresgid: return XYZ_SC_setresgid;
 #endif
+#endif
+#ifdef __NR_setfsuid32
+	case __NR_setfsuid32: return XYZ_SC_setfsuid;
+#endif
 #ifdef __NR_setfsuid
+#if !defined(__NR_setfsuid32) || __NR_setfsuid != __NR_setfsuid32
 	case __NR_setfsuid: return XYZ_SC_setfsuid;
 #endif
+#endif
+#ifdef __NR_setfsgid32
+	case __NR_setfsgid32: return XYZ_SC_setfsgid;
+#endif
 #ifdef __NR_setfsgid
+#if !defined(__NR_setfsgid32) || __NR_setfsgid != __NR_setfsgid32
 	case __NR_setfsgid: return XYZ_SC_setfsgid;
 #endif
+#endif
+#ifdef __NR_setgroups32
+	case __NR_setgroups32: return XYZ_SC_setgroups;
+#endif
 #ifdef __NR_setgroups
+#if !defined(__NR_setgroups32) || __NR_setgroups != __NR_setgroups32
 	case __NR_setgroups: return XYZ_SC_setgroups;
+#endif
 #endif
 #ifdef __NR_capget
 	case __NR_capget: return XYZ_SC_capget;
