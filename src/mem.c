@@ -117,6 +117,11 @@ int xyz_read_cstr(pid_t tid, unsigned long addr, char *out, size_t cap,
 		size_t want = cap - 1 - off;
 		if (want > page_left)
 			want = page_left;
+		/* Most paths are short.  Avoid copying a whole page (up to
+		 * 4 KiB) from the tracee on every path syscall; read a small
+		 * chunk first and only continue if no NUL was found. */
+		if (want > 128)
+			want = 128;
 		int r = xyz_mem_read(tid, cur, out + off, want);
 		if (r < 0) {
 			out[0] = '\0';

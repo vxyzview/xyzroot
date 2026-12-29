@@ -496,8 +496,8 @@ static int read_argv(pid_t tid, unsigned long argv_addr,
 		size_t batch = page_left / sizeof(unsigned long);
 		if (batch == 0)
 			batch = 1;
-		if (batch > 64)
-			batch = 64;
+		if (batch > 16)
+			batch = 16;
 		if (batch > (size_t)(cap - argc))
 			batch = (size_t)(cap - argc);
 		unsigned long tmp[64];

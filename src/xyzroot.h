@@ -58,7 +58,6 @@ struct xyz_rootfs {
 struct xyz_resolved {
 	int  loc;			/* -1 rootfs, >= 0 bind index */
 	int  passthrough;
-	char rel[XYZ_PATH_MAX];	/* path relative to the location */
 	char host[XYZ_PATH_MAX];	/* absolute host path */
 };
 

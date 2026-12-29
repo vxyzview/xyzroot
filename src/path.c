@@ -370,7 +370,6 @@ struct cache_entry {
 	int passthrough;
 	char key[XYZ_CACHE_KEY_MAX];
 	char host[XYZ_PATH_MAX];
-	char rel[XYZ_PATH_MAX];
 };
 
 static struct cache_entry g_cache[XYZ_CACHE_SIZE];
@@ -406,7 +405,6 @@ static int cache_lookup(const char *key, int follow, struct xyz_resolved *out)
 	out->loc = e->loc;
 	out->passthrough = e->passthrough;
 	copy_string(out->host, sizeof(out->host), e->host);
-	copy_string(out->rel, sizeof(out->rel), e->rel);
 	return 1;
 }
 
@@ -424,7 +422,6 @@ static void cache_store(const char *key, int follow,
 	e->passthrough = res->passthrough;
 	copy_string(e->key, sizeof(e->key), key);
 	copy_string(e->host, sizeof(e->host), res->host);
-	copy_string(e->rel, sizeof(e->rel), res->rel);
 }
 
 /* ------------------------------------------------------------------ */
@@ -460,25 +457,6 @@ static void canon_pop(char *canon)
 		canon[n - 1] = '\0';
 	else
 		canon[1] = '\0';
-}
-
-static int make_rel(const char *canon, int loc, char *rel, size_t cap)
-{
-	if (loc < 0) {
-		if (strcmp(canon, "/") == 0) {
-			rel[0] = '\0';
-			return 0;
-		}
-		return copy_string(rel, cap, canon + 1);
-	}
-	const char *dst = xyz_root.binds[loc].dst;
-	size_t dlen = (size_t)xyz_root.binds[loc].dst_len;
-	if (strncmp(canon, dst, dlen) != 0)
-		return copy_string(rel, cap, canon + 1);
-	const char *suffix = canon + dlen;
-	while (*suffix == '/')
-		suffix++;
-	return copy_string(rel, cap, suffix);
 }
 
 int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
@@ -651,10 +629,6 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 		return -ENAMETOOLONG;
 	out->loc = loc;
 	out->passthrough = pt;
-	int rr = make_rel(canon, loc, out->rel, sizeof(out->rel));
-	if (rr < 0)
-		return rr;
-
 	/* Preserve a trailing slash so the kernel still enforces "is a dir". */
 	if (trailing_slash && strcmp(canon, "/") != 0) {
 		size_t hl = strlen(out->host);
