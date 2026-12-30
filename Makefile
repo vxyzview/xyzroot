@@ -12,7 +12,8 @@
 CC      = clang
 CFLAGS  ?= -O3 -g -std=gnu23 -Wall -Wextra -Werror \
            -Wdeprecated-declarations \
-           -fno-strict-aliasing -fno-omit-frame-pointer
+           -fno-strict-aliasing -fno-omit-frame-pointer \
+           -flto -fno-plt
 LDFLAGS = -fuse-ld=lld
 SRC     := $(sort $(wildcard src/*.c))
 HDR     := $(wildcard src/*.h)

@@ -395,6 +395,7 @@ int xyz_map_host_to_guest(const char *host, char *guest, size_t cap)
 struct cache_entry {
 	uint32_t hash;
 	uint32_t gen;
+	uint32_t stamp;
 	unsigned char follow;
 	int loc;
 	int passthrough;
@@ -402,8 +403,11 @@ struct cache_entry {
 	char host[XYZ_PATH_MAX];
 };
 
+#define XYZ_CACHE_WAYS 2
+#define XYZ_CACHE_SETS (XYZ_CACHE_SIZE / XYZ_CACHE_WAYS)
 static struct cache_entry g_cache[XYZ_CACHE_SIZE];
 static uint32_t g_cache_gen = 1;
+static uint32_t g_cache_tick = 1;
 
 void xyz_cache_clear(void)
 {
@@ -427,15 +431,22 @@ static uint32_t hash_str(const char *s)
 static int cache_lookup(const char *key, int follow, struct xyz_resolved *out)
 {
 	uint32_t h = hash_str(key);
-	struct cache_entry *e = &g_cache[h % XYZ_CACHE_SIZE];
-	if (e->gen != g_cache_gen || e->hash != h || e->follow != (unsigned char)follow)
-		return 0;
-	if (strcmp(e->key, key) != 0)
-		return 0;
-	out->loc = e->loc;
-	out->passthrough = e->passthrough;
-	copy_string(out->host, sizeof(out->host), e->host);
-	return 1;
+	struct cache_entry *base =
+		&g_cache[(h % XYZ_CACHE_SETS) * XYZ_CACHE_WAYS];
+	for (int w = 0; w < XYZ_CACHE_WAYS; w++) {
+		struct cache_entry *e = &base[w];
+		if (e->gen != g_cache_gen || e->hash != h ||
+		    e->follow != (unsigned char)follow)
+			continue;
+		if (strcmp(e->key, key) != 0)
+			continue;
+		e->stamp = ++g_cache_tick;
+		out->loc = e->loc;
+		out->passthrough = e->passthrough;
+		copy_string(out->host, sizeof(out->host), e->host);
+		return 1;
+	}
+	return 0;
 }
 
 static void cache_store(const char *key, int follow,
@@ -444,9 +455,20 @@ static void cache_store(const char *key, int follow,
 	if (strlen(key) >= XYZ_CACHE_KEY_MAX)
 		return;
 	uint32_t h = hash_str(key);
-	struct cache_entry *e = &g_cache[h % XYZ_CACHE_SIZE];
+	struct cache_entry *base =
+		&g_cache[(h % XYZ_CACHE_SETS) * XYZ_CACHE_WAYS];
+	struct cache_entry *e = &base[0];
+	for (int w = 0; w < XYZ_CACHE_WAYS; w++) {
+		if (base[w].gen != g_cache_gen) {
+			e = &base[w];
+			break;
+		}
+		if (base[w].stamp < e->stamp)
+			e = &base[w];
+	}
 	e->gen = g_cache_gen;
 	e->hash = h;
+	e->stamp = ++g_cache_tick;
 	e->follow = (unsigned char)follow;
 	e->loc = res->loc;
 	e->passthrough = res->passthrough;
