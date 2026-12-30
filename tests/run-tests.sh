@@ -281,6 +281,10 @@ expect_contains "script with dynamic ELF interpreter" \
 if [ -x "$ROOT/bin/bash" ]; then
 	run_engine -r "$ROOT" -- /bin/bash -c 'echo bash-ok'
 	expect_eq "host bash runs in the guest" "bash-ok" "$OUT"
+	run_engine -r "$ROOT" -- /bin/bash -c 'exec /bin/bash -c "echo nested-bash-ok"'
+	expect_eq "nested dynamic exec" "nested-bash-ok" "$OUT"
+	run_engine -r "$ROOT" -- /bin/bash -c '/bin/bash -c "echo child-bash-ok"'
+	expect_eq "child dynamic exec" "child-bash-ok" "$OUT"
 fi
 
 run_engine -r "$ROOT" -- /bin/dyntest

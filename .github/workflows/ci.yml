@@ -58,6 +58,7 @@ jobs:
 
       - name: Checkout xyzterm for the tawcroot benchmark
         if: matrix.arch == 'x86_64'
+        continue-on-error: true
         uses: actions/checkout@v7
         with:
           repository: vxyzview/xyzterm
@@ -66,6 +67,7 @@ jobs:
 
       - name: Build tawcroot (host x86_64) for the benchmark
         if: matrix.arch == 'x86_64'
+        continue-on-error: true
         run: |
           make -s -C .ci/xyzterm/features/terminal/tawcroot/engine/tawcroot \
             -j"$(nproc)" ABI=host UBSAN= tawcroot
@@ -76,7 +78,7 @@ jobs:
           set -o pipefail
           mkdir -p bench
           TAWCROOT=""
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+          if [ "${{ matrix.arch }}" = "x86_64" ] && [ -x "$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" ]; then
             TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot"
           fi
           TAWCROOT="$TAWCROOT" tests/bench.sh "$PWD/build/host/xyzroot" 20 \
@@ -369,6 +371,7 @@ jobs:
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
 
       - name: Checkout xyzterm for the tawcroot benchmark
+        continue-on-error: true
         uses: actions/checkout@v7
         with:
           repository: vxyzview/xyzterm
@@ -376,6 +379,7 @@ jobs:
           fetch-depth: 1
 
       - name: Build tawcroot (host x86_64) for the benchmark
+        continue-on-error: true
         run: |
           make -s -C .ci/xyzterm/features/terminal/tawcroot/engine/tawcroot \
             -j"$(nproc)" ABI=host UBSAN= tawcroot
@@ -384,8 +388,11 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p bench
-          TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" \
-            tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 20 | tee bench/android-x86_64.txt
+          TAWCROOT=""
+          if [ -x "$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot" ]; then
+            TAWCROOT="$PWD/.ci/xyzterm/features/terminal/tawcroot/engine/build/tawcroot-host/tawcroot"
+          fi
+          TAWCROOT="$TAWCROOT" tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 20 | tee bench/android-x86_64.txt
 
       - name: Publish benchmark summary
         if: always()
