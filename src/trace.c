@@ -1456,6 +1456,40 @@ static long finish_result(pid_t tid, struct tid_state *st, long ret)
 		case XYZ_POST_READLINK: {
 			if (ret > 0 && st->post_addr && st->block &&
 			    st->npaths >= 1) {
+				/* If the kernel did not truncate the result, the
+				 * guest buffer already contains the full target.  Map
+				 * it in place and skip the duplicate host readlink
+				 * and guest write when it does not change. */
+				if ((size_t)ret < st->post_size &&
+				    ret < (long)sizeof(((char[XYZ_PATH_MAX]){0}))) {
+					char guestbuf[XYZ_PATH_MAX];
+					if (xyz_mem_read(tid, st->post_addr, guestbuf,
+							  (size_t)ret) == 0) {
+						guestbuf[ret] = '\0';
+						char mapped[XYZ_PATH_MAX];
+						if (xyz_map_host_to_guest(
+							guestbuf, mapped,
+							sizeof(mapped)) != 0)
+							copy_str(mapped,
+								 sizeof(mapped),
+								 guestbuf);
+						size_t wlen = strlen(mapped);
+						if (wlen == (size_t)ret &&
+						    memcmp(mapped, guestbuf,
+							   (size_t)ret) == 0)
+							break;
+						if (wlen > st->post_size)
+							wlen = st->post_size;
+						if (wlen > 0 &&
+						    xyz_mem_write(tid,
+								   st->post_addr,
+								   mapped, wlen) == 0)
+							ret = (long)wlen;
+						else if (wlen > 0)
+							ret = -EFAULT;
+						break;
+					}
+				}
 				const char *host_path =
 					(const char *)(st->block +
 							st->path_off[0]);
