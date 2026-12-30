@@ -108,6 +108,10 @@ if [ -x /bin/bash ]; then
 	cp /bin/bash "$ROOT/bin/bash"
 	copy_deps /bin/bash
 fi
+if [ -x /bin/dash ]; then
+	cp /bin/dash "$ROOT/bin/dash"
+	copy_deps /bin/dash
+fi
 copy_deps "$FIX/dirtest"
 copy_deps "$FIX/threadtest"
 copy_deps "$FIX/sigreset"
@@ -285,6 +289,12 @@ if [ -x "$ROOT/bin/bash" ]; then
 	expect_eq "nested dynamic exec" "nested-bash-ok" "$OUT"
 	run_engine -r "$ROOT" -- /bin/bash -c '/bin/bash -c "echo child-bash-ok"'
 	expect_eq "child dynamic exec" "child-bash-ok" "$OUT"
+fi
+if [ -x "$ROOT/bin/dash" ]; then
+	run_engine -r "$ROOT" -- /bin/dash -c 'echo dash-ok'
+	expect_eq "host dash runs in the guest" "dash-ok" "$OUT"
+	run_engine -r "$ROOT" -- /bin/dash -c 'exec /bin/dash -c "echo nested-dash-ok"'
+	expect_eq "nested dash exec" "nested-dash-ok" "$OUT"
 fi
 
 run_engine -r "$ROOT" -- /bin/dyntest
