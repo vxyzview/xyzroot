@@ -6,7 +6,7 @@
 
 int main(void)
 {
-	static char alt[4096];
+	static char alt[16384];
 	stack_t ss;
 	memset(&ss, 0, sizeof(ss));
 	ss.ss_sp = alt;
