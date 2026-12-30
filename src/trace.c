@@ -2613,21 +2613,29 @@ static void reset_guest_signals(void)
 	(void)sigaltstack(&off, NULL);
 }
 
-static int mark_active_sigsys(pid_t tid)
+static int mark_active_sigsys(pid_t tid, int *slot_out)
 {
-	for (int i = 0; i < (int)(sizeof(g_active_sigsys) /
-				  sizeof(g_active_sigsys[0])); i++) {
-		if (__atomic_load_n(&g_active_sigsys[i], __ATOMIC_ACQUIRE) ==
+	const int n = (int)(sizeof(g_active_sigsys) /
+			    sizeof(g_active_sigsys[0]));
+	int start = (int)(((unsigned int)tid) & (unsigned int)(n - 1));
+	for (int i = 0; i < n; i++) {
+		int idx = (start + i) & (n - 1);
+		pid_t v = __atomic_load_n(&g_active_sigsys[idx],
+					   __ATOMIC_ACQUIRE);
+		if (v == tid)
+			return 1;
+		if (v != 0)
+			continue;
+		pid_t zero = 0;
+		if (__atomic_compare_exchange_n(&g_active_sigsys[idx], &zero,
+						 tid, 0, __ATOMIC_ACQ_REL,
+						 __ATOMIC_ACQUIRE)) {
+			*slot_out = idx;
+			return 0;
+		}
+		if (__atomic_load_n(&g_active_sigsys[idx], __ATOMIC_ACQUIRE) ==
 		    tid)
 			return 1;
-	}
-	for (int i = 0; i < (int)(sizeof(g_active_sigsys) /
-				  sizeof(g_active_sigsys[0])); i++) {
-		pid_t zero = 0;
-		if (__atomic_compare_exchange_n(&g_active_sigsys[i], &zero,
-						 tid, 0, __ATOMIC_ACQ_REL,
-						 __ATOMIC_ACQUIRE))
-			return 0;
 	}
 	return 1;
 }
@@ -2666,17 +2674,13 @@ static void blocked_sigsys_set(pid_t tid, int blocked)
 	}
 }
 
-static void unmark_active_sigsys(pid_t tid)
+static void unmark_active_sigsys(int slot)
 {
-	for (int i = 0; i < (int)(sizeof(g_active_sigsys) /
-				  sizeof(g_active_sigsys[0])); i++) {
-		pid_t cur = tid;
-		if (__atomic_load_n(&g_active_sigsys[i], __ATOMIC_ACQUIRE) ==
-		    tid)
-			__atomic_compare_exchange_n(&g_active_sigsys[i], &cur, 0,
-						     0, __ATOMIC_ACQ_REL,
-						     __ATOMIC_ACQUIRE);
-	}
+	if (slot >= 0 &&
+	    slot < (int)(sizeof(g_active_sigsys) /
+			  sizeof(g_active_sigsys[0])))
+		__atomic_store_n(&g_active_sigsys[slot], 0,
+				  __ATOMIC_RELEASE);
 }
 
 static void clear_active_sigsys(void)
@@ -2693,7 +2697,8 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	(void)si;
 	pid_t self_tid = (pid_t)xyz_raw_syscall(SYS_gettid,
 						0, 0, 0, 0, 0, 0);
-	if (mark_active_sigsys(self_tid)) {
+	int active_slot = -1;
+	if (mark_active_sigsys(self_tid, &active_slot)) {
 		/* Nested seccomp SIGSYS from an outer filter while we are
 		 * handling one of our own traps.  Make the inner raw
 		 * syscall return ENOSYS instead of dying. */
@@ -2702,11 +2707,23 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	}
 	unsigned long guest_tls = xyz_tls_get();
 	xyz_tls_set(g_engine_tls);
-	pid_t me = (pid_t)xyz_raw_syscall(SYS_getpid, 0, 0, 0, 0, 0, 0);
-	xyz_mem_self_pid = me;
+	if (!xyz_mem_direct_active())
+		xyz_mem_self_pid = (pid_t)xyz_raw_syscall(SYS_getpid,
+							 0, 0, 0, 0, 0, 0);
 	if (__atomic_load_n(&g_systrap_lock, __ATOMIC_ACQUIRE) &&
-	    __atomic_load_n(&g_systrap_lock_owner, __ATOMIC_RELAXED) != me)
-		__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
+	    __atomic_load_n(&g_systrap_lock_owner, __ATOMIC_RELAXED) !=
+	    self_tid) {
+		pid_t owner = __atomic_load_n(&g_systrap_lock_owner,
+					       __ATOMIC_RELAXED);
+		pid_t pid = (pid_t)xyz_raw_syscall(SYS_getpid,
+						    0, 0, 0, 0, 0, 0);
+		long alive = xyz_raw_syscall(SYS_tgkill, (long)pid,
+					      (long)owner, 0,
+					      0, 0, 0);
+		if (alive == -ESRCH)
+			__atomic_store_n(&g_systrap_lock, 0,
+					  __ATOMIC_RELEASE);
+	}
 	int spins = 0;
 	while (__atomic_exchange_n(&g_systrap_lock, 1,
 				    __ATOMIC_ACQUIRE) != 0) {
@@ -2725,8 +2742,8 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		__asm__ __volatile__("" ::: "memory");
 #endif
 	}
-	g_systrap_lock_owner = me;
-	int do_jump = systrap_handle(ucp, me);
+	g_systrap_lock_owner = self_tid;
+	int do_jump = systrap_handle(ucp, self_tid);
 	unsigned long jump_entry = g_systrap_jump_entry;
 	unsigned long jump_sp = g_systrap_jump_sp;
 	__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
@@ -2739,7 +2756,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		xyz_tls_set(0);
 		xyz_jump_to_guest(jump_entry, jump_sp);
 	}
-	unmark_active_sigsys(self_tid);
+	unmark_active_sigsys(active_slot);
 	xyz_tls_set(guest_tls);
 }
 
@@ -2818,6 +2835,7 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 		g_mode = MODE_PTRACE;
 		return -1;
 	}
+	XYZ_DBG("systrap: direct memory=%d", xyz_mem_direct_active());
 
 	char host_cwd[XYZ_PATH_MAX];
 	char guest_cwd[XYZ_PATH_MAX];
