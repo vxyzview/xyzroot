@@ -120,14 +120,14 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52855439334](https://github.com/vxyzview/xyzroot/actions/runs/52855439334) (commit `804e974`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52858430797](https://github.com/vxyzview/xyzroot/actions/runs/52858430797) (commit `d99314d`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
-- Host x86_64 and aarch64: unit tests; **65/65** systrap; **63/63** `PTRACE_SEIZE` fallback; **63/63** pure ptrace; `TracerPid: 0` asserted.
+- Host x86_64 and aarch64: unit tests; **66/66** systrap; **63/63** `PTRACE_SEIZE` fallback; **64/64** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
-- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **63/63** on both ptrace modes; UBSan **65/65** on systrap.
+- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **63/63** and **64/64** on the ptrace modes; UBSan **66/66** on systrap.
 - Android x86_64 emulators: **every API level 26–36**, each in default systrap (`TracerPid: 0`), `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1` and `XYZROOT_DEBUG=1`.
 - Android x86 emulators: **API 26–29**, each in all four modes.
-- Android/bionic x86_64 static build on the Linux kernel: **65/65** systrap, **63/63** forced ptrace.
+- Android/bionic x86_64 static build on the Linux kernel: **66/66** systrap, **64/64** forced ptrace.
 - Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
 - Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
 - All builds use `-Wall -Wextra -Werror -Wdeprecated-declarations`.
@@ -183,7 +183,7 @@ tawcroot has no runnable aarch64 host build and no 32-bit ABIs.
 - **`/proc` is mostly passthrough.** `readlink` results and `getcwd` are rewritten to guest paths (`/proc/self/exe`, `/proc/self/cwd`), but `/proc/self/maps`, `mountinfo` and similar files still show host paths.
 - **In-process exec semantics.** On 64-bit ABIs, `execve` loads the new image in the same process. Sibling threads are stopped, caught signal handlers are reset to their default dispositions, descriptors marked `FD_CLOEXEC` are closed, and static read-only segments are remapped from the file on reuse. The engine's `SIGSYS` handler remains installed. `/proc/self/cmdline`, `/proc/self/status` and `/proc/self/maps` describe the engine process.
 - **SIGSYS protection.** The engine keeps `SIGSYS` unblocked and cannot have its handler replaced by the guest; guest-visible `rt_sigaction`/`rt_sigprocmask` state for `SIGSYS` is shadowed.
-- **Hard links under Android SELinux.** If `link()`/`linkat()` is denied with `EACCES`/`EPERM`, xyzroot falls back to copying the file. The content and mode are preserved, but inode identity and other metadata are not.
+- **Hard links under Android SELinux.** If `link()`/`linkat()` is denied with `EACCES`/`EPERM`, xyzroot falls back to copying the file and reports the logical `st_nlink` count through `stat`/`statx`. The content and mode are preserved, but inode identity and other metadata are not.
 - **Alternate signal stack.** The engine's `SIGSYS` handler runs on the guest's normal stack, and in-process exec disables the guest alternate signal stack.
 - **SysV IPC** is not brokered; the guest sees the app's kernel IPC namespace and Android's seccomp policy.
 - **Hardlinks** are real kernel hardlinks; the tawcroot `tawcroot:link:` token format is not interpreted.
