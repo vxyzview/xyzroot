@@ -65,7 +65,7 @@ build_abi() {
 	# linkers reject executables that only have DT_GNU_HASH.
 	local flags=($opt -std=gnu23 -Wall -Wextra -Werror
 		-Wdeprecated-declarations
-		-fno-strict-aliasing -fno-omit-frame-pointer -flto -fno-plt
+		-fno-strict-aliasing -fno-omit-frame-pointer -flto
 		-Wl,--hash-style=both
 		-Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,-s)
 	if [ "$static" = "1" ]; then
