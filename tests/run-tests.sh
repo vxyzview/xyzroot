@@ -104,6 +104,10 @@ copy_deps() {
 	done
 }
 copy_deps "$FIX/dyntest"
+if [ -x /bin/bash ]; then
+	cp /bin/bash "$ROOT/bin/bash"
+	copy_deps /bin/bash
+fi
 copy_deps "$FIX/dirtest"
 copy_deps "$FIX/threadtest"
 copy_deps "$FIX/sigreset"
@@ -273,6 +277,11 @@ chmod 755 "$ROOT/scriptdyn.sh"
 run_engine -r "$ROOT" -- /scriptdyn.sh x
 expect_contains "script with dynamic ELF interpreter" \
 	"dyn argv0=/bin/dyntest argc=4" "$OUT"
+
+if [ -x "$ROOT/bin/bash" ]; then
+	run_engine -r "$ROOT" -- /bin/bash -c 'echo bash-ok'
+	expect_eq "host bash runs in the guest" "bash-ok" "$OUT"
+fi
 
 run_engine -r "$ROOT" -- /bin/dyntest
 expect_eq "dynamic ELF (PT_INTERP) runs" \
