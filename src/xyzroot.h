@@ -32,7 +32,7 @@
 #define XYZ_PATH_MAX 4096
 #define XYZ_MAX_BINDS 64
 #define XYZ_MAX_TIDS 1024
-#define XYZ_CACHE_SIZE 2048
+#define XYZ_CACHE_SIZE 4096
 #define XYZ_CACHE_KEY_MAX 1024
 
 /* ------------------------------------------------------------------ */
@@ -200,6 +200,11 @@ int xyz_inspect_exec(const char *host_path, char *interp, size_t interp_cap,
 extern int xyz_systrap_active;
 extern int xyz_mem_self;
 extern pid_t xyz_mem_self_pid;
+int xyz_is_engine_ip(unsigned long ip);
+int xyz_mem_enable_direct(void);
+void xyz_mem_disable_direct(void);
+int xyz_mem_direct_active(void);
+void xyz_mem_restore_fault_handlers(void);
 extern char xyz_self_exe_host[XYZ_PATH_MAX];
 extern char xyz_self_exe_guest[XYZ_PATH_MAX];
 

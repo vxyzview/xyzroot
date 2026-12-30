@@ -44,6 +44,7 @@ $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/dy
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/threadtest" "$HERE/fixtures/threadtest.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/dirtest" "$HERE/fixtures/dirtest.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/sigreset" "$HERE/fixtures/sigreset.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/badptr" "$HERE/fixtures/badptr.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/mtexec" "$HERE/fixtures/mtexec.c" || exit 2
 HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
@@ -80,6 +81,7 @@ cp "$FIX/dyntest" "$ROOT/bin/dyntest"
 cp "$FIX/threadtest" "$ROOT/bin/threadtest"
 cp "$FIX/dirtest" "$ROOT/bin/dirtest"
 cp "$FIX/sigreset" "$ROOT/bin/sigreset"
+cp "$FIX/badptr" "$ROOT/bin/badptr"
 cp "$FIX/mtexec" "$ROOT/bin/mtexec"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 [ "$HAVE_STATIC_BIN" = 1 ] && cp "$FIX/textmod" "$ROOT/bin/textmod"
@@ -105,6 +107,7 @@ copy_deps "$FIX/dyntest"
 copy_deps "$FIX/dirtest"
 copy_deps "$FIX/threadtest"
 copy_deps "$FIX/sigreset"
+copy_deps "$FIX/badptr"
 copy_deps "$FIX/mtexec"
 
 OUTFILE="$WORK/out"
@@ -284,6 +287,9 @@ expect_contains "relative dynamic exec cwd" "dyn cwd=/bin" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/sigreset
 expect_eq "exec resets caught signal handlers" "sigreset-ok" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/badptr
+expect_eq "invalid guest pointer returns EFAULT" "badptr-ok" "$OUT"
 
 if [ "$HAVE_STATIC_BIN" = 1 ]; then
 	run_engine -r "$ROOT" -- /bin/textmod

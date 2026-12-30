@@ -24,7 +24,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Same-file static execs reuse read-only code pages, cache parsed ELF metadata, reset writable segments with `madvise(MADV_DONTNEED)` and reuse two guest stacks; x86_64 uses FSGSBASE TLS switching when available.
 - Filter fast-allows common non-intercepted syscalls.
 - Systrap skips the 64-bit ptrace-seccomp stat/readlink synthesis checks in systrap mode.
-- Path resolution cache is now 2-way set-associative, and host/Android builds enable LTO and `-fno-plt`.
+- Path resolution cache is now 2-way set-associative (4096 entries), the seccomp filter uses an O(log n) BPF decision tree, and host/Android builds enable LTO (`-fno-plt` on host). Fault-safe direct memory copies avoid `process_vm_readv/writev` on valid self addresses while preserving `EFAULT` behavior for invalid guest pointers.
 - Whole-repo audit hardening: fault-safe self memory access, statx uid/gid at the correct offsets, guest getcwd synthesis, full-path readlink mapping, ELF32/64 overflow and PT_INTERP validation, x32 and legacy syscall filter coverage, clone3 ENOSYS fallback, root-bind path resolution, ptrace-fallback error propagation, and long argv/env string support.
 - Seccomp hot intercepted syscalls are matched before the generic table scan, and executable-IP ranges within one 4GB window use a shorter BPF check.
 - Fixed overlapping `memcpy` in path resolution, loader error handling, aarch64 syscall-skip handling, Android bionic-linker SIGSYS detection, and SELinux-safe executable segment mapping.

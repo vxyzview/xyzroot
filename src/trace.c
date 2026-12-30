@@ -172,6 +172,18 @@ static unsigned long g_systrap_jump_entry;
 static unsigned long g_systrap_jump_sp;
 #endif
 
+int xyz_is_engine_ip(unsigned long ip)
+{
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
+	for (int i = 0; i < g_exec_range_count; i++) {
+		if (ip >= g_exec_ranges[i].start && ip < g_exec_ranges[i].end)
+			return 1;
+	}
+#endif
+	(void)ip;
+	return 0;
+}
+
 /* Executable ranges belonging to an outer seccomp sandbox (only used in
  * MODE_NESTED, where its handler runs in our tracee). */
 struct map_range {
@@ -1945,6 +1957,8 @@ static int setup_systrap_handler(void)
 	sa.sa_sigaction = systrap_sigsys;
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
 	sigfillset(&sa.sa_mask);
+	sigdelset(&sa.sa_mask, SIGSEGV);
+	sigdelset(&sa.sa_mask, SIGBUS);
 	if (sigaction(SIGSYS, &sa, &g_saved_sigsys) != 0) {
 		int err = -errno;
 		munmap(alt, alt_size);
@@ -1952,11 +1966,13 @@ static int setup_systrap_handler(void)
 	}
 	g_have_saved_sigsys = 1;
 	g_systrap_ss = ss;
+	(void)xyz_mem_enable_direct();
 	return 0;
 }
 
 static void systrap_restore_handler(void)
 {
+	xyz_mem_restore_fault_handlers();
 	if (g_have_saved_sigsys) {
 		(void)sigaction(SIGSYS, &g_saved_sigsys, NULL);
 		g_have_saved_sigsys = 0;
@@ -2075,16 +2091,32 @@ static int systrap_handle(void *ucp, pid_t tid)
 
 	if (nr == SYS_rt_sigaction) {
 		int signum = (int)xyz_regs_arg(&regs, 0);
+		unsigned long act = xyz_regs_arg(&regs, 1);
+		unsigned long oldact = xyz_regs_arg(&regs, 2);
 		if (signum > 0 &&
 		    signum < (int)sizeof(g_guest_sig_dirty))
 			g_guest_sig_dirty[signum] = 1;
+		int is_fault_sig = (signum == SIGSEGV ||
+				     signum == SIGBUS);
+		int restore_after = 0;
+		if (is_fault_sig && (act != 0 || oldact != 0) &&
+		    xyz_mem_direct_active()) {
+			xyz_mem_disable_direct();
+			if (act != 0 && oldact == 0)
+				restore_after = 0;
+			else {
+				xyz_mem_restore_fault_handlers();
+				restore_after = (act == 0 && oldact != 0);
+			}
+		}
 		long r = xyz_raw_syscall((long)SYS_rt_sigaction,
 			(long)xyz_regs_arg(&regs, 0),
-			(long)xyz_regs_arg(&regs, 1),
-			(long)xyz_regs_arg(&regs, 2),
+			act, oldact,
 			(long)xyz_regs_arg(&regs, 3),
 			(long)xyz_regs_arg(&regs, 4),
 			(long)xyz_regs_arg(&regs, 5));
+		if (restore_after)
+			(void)xyz_mem_enable_direct();
 		xyz_uc_set_ret(ucp, r);
 		return 0;
 	}
