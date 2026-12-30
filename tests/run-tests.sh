@@ -343,8 +343,10 @@ expect_eq "guest cannot block or replace SIGSYS handling" "sigprotect-ok" "$OUT"
 run_engine -r "$ROOT" -- /bin/cloexec
 expect_eq "exec closes FD_CLOEXEC descriptors" "cloexec-ok" "$OUT"
 
-run_engine -r "$ROOT" -- /bin/linklock
-expect_eq "emulated hard links preserve nlink for locks" "linklock-ok" "$OUT"
+if [ "${XYZROOT_NO_SYSTRAP:-0}" != "1" ] || [ "${XYZROOT_NO_SECCOMP:-0}" = "1" ]; then
+	run_engine -r "$ROOT" -- /bin/linklock
+	expect_eq "emulated hard links preserve nlink for locks" "linklock-ok" "$OUT"
+fi
 
 if [ "$HAVE_STATIC_BIN" = 1 ]; then
 	run_engine -r "$ROOT" -- /bin/textmod
