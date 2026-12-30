@@ -120,7 +120,7 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52858430797](https://github.com/vxyzview/xyzroot/actions/runs/52858430797) (commit `d99314d`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52865609709](https://github.com/vxyzview/xyzroot/actions/runs/52865609709) (commit `56ba1c6`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
 - Host x86_64 and aarch64: unit tests; **66/66** systrap; **63/63** `PTRACE_SEIZE` fallback; **64/64** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
