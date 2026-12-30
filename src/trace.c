@@ -2331,11 +2331,23 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	if (__atomic_load_n(&g_systrap_lock, __ATOMIC_ACQUIRE) &&
 	    __atomic_load_n(&g_systrap_lock_owner, __ATOMIC_RELAXED) != me)
 		__atomic_store_n(&g_systrap_lock, 0, __ATOMIC_RELEASE);
+	int spins = 0;
 	while (__atomic_exchange_n(&g_systrap_lock, 1,
 				    __ATOMIC_ACQUIRE) != 0) {
 		if (__atomic_load_n(&g_exec_in_progress, __ATOMIC_ACQUIRE))
 			xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
+		if (++spins > 64) {
+			xyz_raw_syscall(SYS_sched_yield,
+					 0, 0, 0, 0, 0, 0);
+			spins = 0;
+		}
+#if defined(__x86_64__) || defined(__i386__)
+		__asm__ __volatile__("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+		__asm__ __volatile__("yield" ::: "memory");
+#else
 		__asm__ __volatile__("" ::: "memory");
+#endif
 	}
 	g_systrap_lock_owner = me;
 	int do_jump = systrap_handle(ucp, me);
