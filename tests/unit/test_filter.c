@@ -147,6 +147,12 @@ int main(void)
 			want = SECCOMP_RET_TRAP;
 		}
 #endif
+#ifdef SYS_rt_sigprocmask
+		if (nr == SYS_rt_sigprocmask) {
+			special = 1;
+			want = SECCOMP_RET_TRAP;
+		}
+#endif
 #ifdef SYS_clone3
 		if (nr == SYS_clone3) {
 			special = 1;

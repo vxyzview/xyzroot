@@ -160,9 +160,12 @@ static int g_exec_range_count;
 static int g_systrap_lock;
 static pid_t g_systrap_lock_owner;
 static unsigned char g_guest_sig_dirty[65];
-static stack_t g_systrap_ss;
 static volatile sig_atomic_t g_exec_in_progress;
 static volatile pid_t g_active_sigsys[128];
+static volatile pid_t g_sigsys_blocked[128];
+#if defined(__LP64__)
+static unsigned char g_guest_sigsys_action[32];
+#endif
 static struct sigaction g_saved_sigsys;
 static int g_have_saved_sigsys;
 static unsigned long g_st_argv[1024];
@@ -171,6 +174,9 @@ static sigset_t g_guest_sigmask;
 static int g_have_guest_sigmask;
 static unsigned long g_systrap_jump_entry;
 static unsigned long g_systrap_jump_sp;
+
+static int blocked_sigsys_get(pid_t tid);
+static void blocked_sigsys_set(pid_t tid, int blocked);
 #endif
 
 int xyz_is_engine_ip(unsigned long ip)
@@ -1542,10 +1548,97 @@ static long finish_result(pid_t tid, struct tid_state *st, long ret)
 	return ret;
 }
 
+/*
+ * Android's SELinux policy denies link()/linkat() for untrusted apps (neverallow
+ * untrusted_app file_type:file link).  Dpkg and other tools still need a link to
+ * succeed, so copy the source to a newly created destination with the same
+ * exclusive-create semantics.  The inode identity is not preserved, but the
+ * link itself is.
+ */
+static long copy_link_fallback(const char *src, const char *dst)
+{
+	struct stat st;
+	if (stat(src, &st) != 0)
+		return -errno;
+	if (!S_ISREG(st.st_mode))
+		return -EPERM;
+	int in = open(src, O_RDONLY | O_CLOEXEC);
+	if (in < 0)
+		return -errno;
+	int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+			st.st_mode & 07777);
+	if (out < 0) {
+		int err = errno;
+		close(in);
+		return -err;
+	}
+	char buf[8192];
+	long ret = 0;
+	for (;;) {
+		ssize_t n = read(in, buf, sizeof(buf));
+		if (n == 0)
+			break;
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			ret = -errno;
+			break;
+		}
+		ssize_t off = 0;
+		while (off < n) {
+			ssize_t w = write(out, buf + off,
+					  (size_t)(n - off));
+			if (w < 0) {
+				if (errno == EINTR)
+					continue;
+				ret = -errno;
+				break;
+			}
+			off += w;
+		}
+		if (ret != 0)
+			break;
+	}
+	if (ret == 0)
+		(void)fchmod(out, st.st_mode & 07777);
+	if (close(out) != 0 && ret == 0)
+		ret = -errno;
+	close(in);
+	if (ret != 0)
+		unlink(dst);
+	return ret;
+}
+
+static long link_copy_fallback(struct tid_state *st, long raw)
+{
+	if ((raw != -EACCES && raw != -EPERM) ||
+	    (st->sc_id != XYZ_SC_link && st->sc_id != XYZ_SC_linkat) ||
+	    !st->block)
+		return raw;
+	const struct xyz_sc_info *info = xyz_sc_info(st->sc_id);
+	if (!info)
+		return raw;
+	const char *src = NULL;
+	const char *dst = NULL;
+	for (int i = 0; i < st->npaths; i++) {
+		const char *path =
+			(const char *)(st->block + st->path_off[i]);
+		if (st->path_arg[i] == info->path_arg[0])
+			src = path;
+		if (st->path_arg[i] == info->path_arg[1])
+			dst = path;
+	}
+	if (!src || !dst)
+		return raw;
+	return copy_link_fallback(src, dst);
+}
+
 static void finish_syscall(pid_t tid, struct tid_state *st,
 			    const struct xyz_regs *cur)
 {
-	long ret = finish_result(tid, st, xyz_regs_ret(cur));
+	long raw = xyz_regs_ret(cur);
+	raw = link_copy_fallback(st, raw);
+	long ret = finish_result(tid, st, raw);
 
 	if (st->modified) {
 		struct xyz_regs out = st->orig_regs;
@@ -1939,35 +2032,31 @@ static int capture_exec_ranges(void)
 
 static int setup_systrap_handler(void)
 {
-	size_t alt_size = 256 * 1024;
-	void *alt = mmap(NULL, alt_size, PROT_READ | PROT_WRITE,
-			  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (alt == MAP_FAILED)
-		return -errno;
-	stack_t ss;
-	memset(&ss, 0, sizeof(ss));
-	ss.ss_sp = alt;
-	ss.ss_size = alt_size;
-	if (sigaltstack(&ss, NULL) != 0) {
-		int err = -errno;
-		munmap(alt, alt_size);
-		return err;
-	}
+	/* An inherited blocked SIGSYS would make the first seccomp trap fatal. */
+	sigset_t unblock;
+	sigemptyset(&unblock);
+	sigaddset(&unblock, SIGSYS);
+	sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+
+	/*
+	 * Do not run on SA_ONSTACK: guest programs such as grep replace the
+	 * alternate stack with a small one (glibc's SIGSTKSZ), which is too
+	 * small for the path/loader work done in this handler.  Running on
+	 * the guest's normal stack also leaves the guest's own sigaltstack
+	 * semantics untouched.
+	 */
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_sigaction = systrap_sigsys;
-	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+	sa.sa_flags = SA_SIGINFO | SA_NODEFER;
 	sigfillset(&sa.sa_mask);
 	sigdelset(&sa.sa_mask, SIGSEGV);
 	sigdelset(&sa.sa_mask, SIGBUS);
 	sigdelset(&sa.sa_mask, SIGSYS);
 	if (sigaction(SIGSYS, &sa, &g_saved_sigsys) != 0) {
-		int err = -errno;
-		munmap(alt, alt_size);
-		return err;
+		return -errno;
 	}
 	g_have_saved_sigsys = 1;
-	g_systrap_ss = ss;
 	(void)xyz_mem_enable_direct();
 	return 0;
 }
@@ -2072,9 +2161,16 @@ static int systrap_handle(void *ucp, pid_t tid)
 		if (flags & CLONE_VFORK) {
 			unsigned long nf = flags &
 				~(unsigned long)(CLONE_VM | CLONE_VFORK);
+			/*
+			 * Without CLONE_VM the child must inherit the
+			 * handler's stack through the COW copy.  Keeping the
+			 * guest's child_stack would resume this handler on the
+			 * guest stack and corrupt its frame before rt_sigreturn
+			 * restores the guest SP.
+			 */
 			long r = xyz_raw_syscall((long)SYS_clone,
 				(long)nf,
-				(long)xyz_regs_arg(&regs, 1),
+				0,
 				(long)xyz_regs_arg(&regs, 2),
 				(long)xyz_regs_arg(&regs, 3),
 				(long)xyz_regs_arg(&regs, 4), 0);
@@ -2095,9 +2191,56 @@ static int systrap_handle(void *ucp, pid_t tid)
 		int signum = (int)xyz_regs_arg(&regs, 0);
 		unsigned long act = xyz_regs_arg(&regs, 1);
 		unsigned long oldact = xyz_regs_arg(&regs, 2);
+		int sigsetsize = (int)xyz_regs_arg(&regs, 3);
+		if (signum == SIGSYS) {
+			/* The kernel disposition must stay our handler. */
+			if (sigsetsize != 8) {
+				xyz_uc_set_ret(ucp, -EINVAL);
+				return 0;
+			}
+#if defined(__LP64__)
+			unsigned char incoming[32];
+			if (act &&
+			    xyz_mem_read(tid, act, incoming,
+					  sizeof(incoming)) < 0) {
+				xyz_uc_set_ret(ucp, -EFAULT);
+				return 0;
+			}
+			if (oldact &&
+			    xyz_mem_write(tid, oldact,
+					   g_guest_sigsys_action,
+					   sizeof(g_guest_sigsys_action)) < 0) {
+				xyz_uc_set_ret(ucp, -EFAULT);
+				return 0;
+			}
+			if (act)
+				memcpy(g_guest_sigsys_action, incoming,
+				       sizeof(incoming));
+#endif
+			xyz_uc_set_ret(ucp, 0);
+			return 0;
+		}
 		if (signum > 0 &&
 		    signum < (int)sizeof(g_guest_sig_dirty))
 			g_guest_sig_dirty[signum] = 1;
+		unsigned long act_ptr = act;
+#if defined(__LP64__)
+		unsigned char act_buf[32];
+		if (act && sigsetsize == 8) {
+			if (xyz_mem_read(tid, act, act_buf,
+					  sizeof(act_buf)) < 0) {
+				xyz_uc_set_ret(ucp, -EFAULT);
+				return 0;
+			}
+			uint64_t mask = 0;
+			memcpy(&mask, act_buf + sizeof(act_buf) -
+			       sizeof(mask), sizeof(mask));
+			mask &= ~(1ULL << (SIGSYS - 1));
+			memcpy(act_buf + sizeof(act_buf) -
+			       sizeof(mask), &mask, sizeof(mask));
+			act_ptr = (unsigned long)act_buf;
+		}
+#endif
 		int is_fault_sig = (signum == SIGSEGV ||
 				     signum == SIGBUS);
 		int restore_after = 0;
@@ -2112,9 +2255,9 @@ static int systrap_handle(void *ucp, pid_t tid)
 			}
 		}
 		long r = xyz_raw_syscall((long)SYS_rt_sigaction,
-			(long)xyz_regs_arg(&regs, 0),
-			act, oldact,
-			(long)xyz_regs_arg(&regs, 3),
+			(long)signum,
+			act_ptr, oldact,
+			(long)sigsetsize,
 			(long)xyz_regs_arg(&regs, 4),
 			(long)xyz_regs_arg(&regs, 5));
 		if (restore_after)
@@ -2122,6 +2265,70 @@ static int systrap_handle(void *ucp, pid_t tid)
 		xyz_uc_set_ret(ucp, r);
 		return 0;
 	}
+#ifdef SYS_rt_sigprocmask
+	if (nr == SYS_rt_sigprocmask) {
+		int how = (int)xyz_regs_arg(&regs, 0);
+		unsigned long setp = xyz_regs_arg(&regs, 1);
+		unsigned long oldsetp = xyz_regs_arg(&regs, 2);
+		size_t sigsetsize = (size_t)xyz_regs_arg(&regs, 3);
+		if (sigsetsize != sizeof(uint64_t)) {
+			long r = xyz_raw_syscall((long)SYS_rt_sigprocmask,
+				(long)how, (long)setp, (long)oldsetp,
+				(long)sigsetsize, 0, 0);
+			xyz_uc_set_ret(ucp, r);
+			return 0;
+		}
+		uint64_t guest_set = 0;
+		int have_set = 0;
+		if (setp) {
+			if (xyz_mem_read(tid, setp, &guest_set,
+					  sizeof(guest_set)) < 0) {
+				xyz_uc_set_ret(ucp, -EFAULT);
+				return 0;
+			}
+			have_set = 1;
+		}
+		uint64_t kernel_set =
+			guest_set & ~(1ULL << (SIGSYS - 1));
+		pid_t me = (pid_t)xyz_raw_syscall(SYS_gettid,
+						0, 0, 0, 0, 0, 0);
+		int prev = blocked_sigsys_get(me);
+		long r = xyz_raw_syscall((long)SYS_rt_sigprocmask,
+			(long)how,
+			have_set ? (long)&kernel_set : 0,
+			(long)oldsetp, (long)sigsetsize, 0, 0);
+		if (r == 0 && oldsetp) {
+			uint64_t old = 0;
+			if (xyz_mem_read(tid, oldsetp, &old,
+					  sizeof(old)) < 0) {
+				r = -EFAULT;
+			} else {
+				if (prev)
+					old |= 1ULL << (SIGSYS - 1);
+				else
+					old &= ~(1ULL << (SIGSYS - 1));
+				if (xyz_mem_write(tid, oldsetp, &old,
+						   sizeof(old)) < 0)
+					r = -EFAULT;
+			}
+		}
+		if (r == 0 && have_set) {
+			int wanted =
+				(guest_set & (1ULL << (SIGSYS - 1))) != 0;
+			int new_blocked = prev;
+			if (how == SIG_BLOCK)
+				new_blocked = prev || wanted;
+			else if (how == SIG_UNBLOCK)
+				new_blocked = prev && !wanted;
+			else if (how == SIG_SETMASK)
+				new_blocked = wanted;
+			if (new_blocked != prev)
+				blocked_sigsys_set(me, new_blocked);
+		}
+		xyz_uc_set_ret(ucp, r);
+		return 0;
+	}
+#endif
 	int handled = prepare_syscall(tid, st, &regs);
 	if (!handled) {
 		xyz_uc_set_ret(ucp, -ENOSYS);
@@ -2202,6 +2409,7 @@ static int systrap_handle(void *ucp, pid_t tid)
 	}
 	long raw = xyz_raw_syscall((long)xyz_regs_nr(&st->orig_regs),
 				    a[0], a[1], a[2], a[3], a[4], a[5]);
+	raw = link_copy_fallback(st, raw);
 	long ret = finish_result(tid, st, raw);
 	clear_pending(st);
 	xyz_uc_set_ret(ucp, ret);
@@ -2349,8 +2557,10 @@ static void reset_guest_signals(void)
 		sigemptyset(&d.sa_mask);
 		sigaction(sig, &d, NULL);
 	}
-	if (g_systrap_ss.ss_size)
-		sigaltstack(&g_systrap_ss, NULL);
+	stack_t off;
+	memset(&off, 0, sizeof(off));
+	off.ss_flags = SS_DISABLE;
+	(void)sigaltstack(&off, NULL);
 }
 
 static int mark_active_sigsys(pid_t tid)
@@ -2370,6 +2580,40 @@ static int mark_active_sigsys(pid_t tid)
 			return 0;
 	}
 	return 1;
+}
+
+static int blocked_sigsys_get(pid_t tid)
+{
+	for (int i = 0; i < (int)(sizeof(g_sigsys_blocked) /
+				  sizeof(g_sigsys_blocked[0])); i++) {
+		if (__atomic_load_n(&g_sigsys_blocked[i], __ATOMIC_ACQUIRE) ==
+		    tid)
+			return 1;
+	}
+	return 0;
+}
+
+static void blocked_sigsys_set(pid_t tid, int blocked)
+{
+	for (int i = 0; i < (int)(sizeof(g_sigsys_blocked) /
+				  sizeof(g_sigsys_blocked[0])); i++) {
+		pid_t cur = tid;
+		if (__atomic_load_n(&g_sigsys_blocked[i], __ATOMIC_ACQUIRE) ==
+		    tid)
+			__atomic_compare_exchange_n(&g_sigsys_blocked[i], &cur, 0,
+						     0, __ATOMIC_ACQ_REL,
+						     __ATOMIC_ACQUIRE);
+	}
+	if (!blocked)
+		return;
+	for (int i = 0; i < (int)(sizeof(g_sigsys_blocked) /
+				  sizeof(g_sigsys_blocked[0])); i++) {
+		pid_t zero = 0;
+		if (__atomic_compare_exchange_n(&g_sigsys_blocked[i], &zero,
+						 tid, 0, __ATOMIC_ACQ_REL,
+						 __ATOMIC_ACQUIRE))
+			return;
+	}
 }
 
 static void unmark_active_sigsys(pid_t tid)
