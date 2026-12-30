@@ -49,6 +49,7 @@ $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/ou
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/smallalt" "$HERE/fixtures/smallalt.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/sigprotect" "$HERE/fixtures/sigprotect.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/cloexec" "$HERE/fixtures/cloexec.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/linklock" "$HERE/fixtures/linklock.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/mtexec" "$HERE/fixtures/mtexec.c" || exit 2
 HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
@@ -90,6 +91,7 @@ cp "$FIX/outertrap" "$ROOT/bin/outertrap"
 cp "$FIX/smallalt" "$ROOT/bin/smallalt"
 cp "$FIX/sigprotect" "$ROOT/bin/sigprotect"
 cp "$FIX/cloexec" "$ROOT/bin/cloexec"
+cp "$FIX/linklock" "$ROOT/bin/linklock"
 cp "$FIX/mtexec" "$ROOT/bin/mtexec"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 [ "$HAVE_STATIC_BIN" = 1 ] && cp "$FIX/textmod" "$ROOT/bin/textmod"
@@ -128,6 +130,7 @@ copy_deps "$FIX/outertrap"
 copy_deps "$FIX/smallalt"
 copy_deps "$FIX/sigprotect"
 copy_deps "$FIX/cloexec"
+copy_deps "$FIX/linklock"
 copy_deps "$FIX/mtexec"
 
 OUTFILE="$WORK/out"
@@ -339,6 +342,9 @@ expect_eq "guest cannot block or replace SIGSYS handling" "sigprotect-ok" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/cloexec
 expect_eq "exec closes FD_CLOEXEC descriptors" "cloexec-ok" "$OUT"
+
+run_engine -r "$ROOT" -- /bin/linklock
+expect_eq "emulated hard links preserve nlink for locks" "linklock-ok" "$OUT"
 
 if [ "$HAVE_STATIC_BIN" = 1 ]; then
 	run_engine -r "$ROOT" -- /bin/textmod
