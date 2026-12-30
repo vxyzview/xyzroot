@@ -120,14 +120,14 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52729735457](https://github.com/vxyzview/xyzroot/actions/runs/52729735457) (commit `82cd2f0`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52754761747](https://github.com/vxyzview/xyzroot/actions/runs/52754761747) (commit `a6193cc`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
-- Host x86_64 and aarch64: unit tests; **56/56** systrap; **55/55** `PTRACE_SEIZE` fallback; **55/55** pure ptrace; `TracerPid: 0` asserted.
+- Host x86_64 and aarch64: unit tests; **62/62** systrap; **60/60** `PTRACE_SEIZE` fallback; **60/60** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
-- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **55/55** on both ptrace modes; UBSan **56/56** on systrap.
+- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **60/60** on both ptrace modes; UBSan **62/62** on systrap.
 - Android x86_64 emulators: **every API level 26–36**, each in default systrap (`TracerPid: 0`), `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1` and `XYZROOT_DEBUG=1`.
 - Android x86 emulators: **API 26–29**, each in all four modes.
-- Android/bionic x86_64 static build on the Linux kernel: **56/56** systrap, **55/55** forced ptrace.
+- Android/bionic x86_64 static build on the Linux kernel: **62/62** systrap, **60/60** forced ptrace.
 - Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
 - Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
 - All builds use `-Wall -Wextra -Werror -Wdeprecated-declarations`.
@@ -136,7 +136,7 @@ Only compilation was checked on the local aarch64 workspace; runtime verificatio
 
 ## Performance
 
-Raw 20-run medians from the latest full green run ([52729735457](https://github.com/vxyzview/xyzroot/actions/runs/52729735457)), using `tests/bench.sh <xyzroot-binary> 20`. Host and Android builds use LTO; the seccomp filter uses an O(log n) BPF decision tree and the path resolution cache is 2-way set-associative with 4096 entries:
+Raw 20-run medians from a full green run ([52729735457](https://github.com/vxyzview/xyzroot/actions/runs/52729735457)), using `tests/bench.sh <xyzroot-binary> 20`. Host and Android builds use LTO; the seccomp filter uses an O(log n) BPF decision tree and the path resolution cache is 2-way set-associative with 4096 entries:
 
 **Host x86_64**
 
@@ -185,7 +185,7 @@ tawcroot has no runnable aarch64 host build and no 32-bit ABIs.
 - **SysV IPC** is not brokered; the guest sees the app's kernel IPC namespace and Android's seccomp policy.
 - **Hardlinks** are real kernel hardlinks; the tawcroot `tawcroot:link:` token format is not interpreted.
 - **`chroot(2)`** is not virtualized.
-- **Nested compatibility mode**: inside another seccomp `RET_TRAP` sandbox, xyzroot detects the outer `SIGSYS` traps, forwards them, and re-applies translated arguments at the signal-delivery stop. This is slower than the default in-process path.
+- **Nested compatibility mode**: inside another seccomp `RET_TRAP` sandbox, xyzroot detects the outer `SIGSYS` traps, forwards them, and re-applies translated arguments at the signal-delivery stop. If an outer `RET_TRAP` filter blocks a syscall that xyzroot's in-process handler re-issues, the nested `SIGSYS` now makes that inner syscall return `ENOSYS` instead of terminating the guest. This is slower than the default in-process path.
 - Nested sandboxes and other ptrace-based debuggers can interfere; xyzroot only traces its own descendants.
 
 ## Use with xyzterm
