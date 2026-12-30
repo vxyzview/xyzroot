@@ -16,12 +16,16 @@ int main(void)
 	struct sock_filter filter[] = {
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
 			  (unsigned int)offsetof(struct seccomp_data, nr)),
+#ifdef SYS_link
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_link, 0, 1),
 		BPF_STMT(BPF_RET | BPF_K,
 			  SECCOMP_RET_ERRNO | (EACCES & SECCOMP_RET_DATA)),
+#endif
+#ifdef SYS_linkat
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_linkat, 0, 1),
 		BPF_STMT(BPF_RET | BPF_K,
 			  SECCOMP_RET_ERRNO | (EACCES & SECCOMP_RET_DATA)),
+#endif
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 	};
 	struct sock_fprog prog = {
