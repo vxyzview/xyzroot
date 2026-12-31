@@ -32,7 +32,15 @@ FIX="$WORK/fixtures"
 mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$ROOT/usr/bin" \
 	"$ROOT/home" "$ROOT/mnt" "$BINDDIR" "$FIX"
 chmod 1777 "$ROOT/tmp"
-trap 'rm -rf "$WORK"' EXIT
+HTTP_PID=""
+cleanup() {
+	if [ -n "$HTTP_PID" ]; then
+		kill "$HTTP_PID" 2>/dev/null || true
+		wait "$HTTP_PID" 2>/dev/null || true
+	fi
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 PASS=0
 FAIL=0
@@ -136,6 +144,27 @@ copy_deps "$FIX/sigprotect"
 copy_deps "$FIX/cloexec"
 copy_deps "$FIX/linklock"
 copy_deps "$FIX/mtexec"
+
+if [ -x "$ROOT/bin/curl" ] && command -v python3 >/dev/null 2>&1; then
+	mkdir -p "$WORK/www"
+	printf 'curl-http-ok' > "$WORK/www/index.html"
+	python3 - "$WORK/www" "$WORK/http.port" <<'PY' &
+import http.server, os, sys
+os.chdir(sys.argv[1])
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(sys.argv[2], "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+	HTTP_PID=$!
+	for _ in $(seq 1 100); do
+		[ -s "$WORK/http.port" ] && break
+		sleep 0.05
+	done
+fi
 
 OUTFILE="$WORK/out"
 ERRFILE="$WORK/err"
@@ -318,6 +347,12 @@ fi
 if [ -x "$ROOT/bin/curl" ]; then
 	run_engine -r "$ROOT" -- /bin/curl -s file:///etc/hostname
 	expect_eq "curl reads a guest file URL" "xyzroot-guest" "$OUT"
+	if [ -s "$WORK/http.port" ]; then
+		http_port=$(cat "$WORK/http.port")
+		run_engine -r "$ROOT" -- /bin/curl -fsS --noproxy '*' \
+			"http://127.0.0.1:$http_port/"
+		expect_eq "curl fetches over localhost HTTP" "curl-http-ok" "$OUT"
+	fi
 fi
 
 run_engine -r "$ROOT" -- /bin/dyntest
