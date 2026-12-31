@@ -58,6 +58,7 @@ $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/sm
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/sigprotect" "$HERE/fixtures/sigprotect.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/cloexec" "$HERE/fixtures/cloexec.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/linklock" "$HERE/fixtures/linklock.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/ttyfg" "$HERE/fixtures/ttyfg.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/mtexec" "$HERE/fixtures/mtexec.c" || exit 2
 HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
@@ -108,6 +109,7 @@ cp "$FIX/smallalt" "$ROOT/bin/smallalt"
 cp "$FIX/sigprotect" "$ROOT/bin/sigprotect"
 cp "$FIX/cloexec" "$ROOT/bin/cloexec"
 cp "$FIX/linklock" "$ROOT/bin/linklock"
+cp "$FIX/ttyfg" "$ROOT/bin/ttyfg"
 cp "$FIX/mtexec" "$ROOT/bin/mtexec"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 [ "$HAVE_STATIC_BIN" = 1 ] && cp "$FIX/textmod" "$ROOT/bin/textmod"
@@ -151,6 +153,7 @@ copy_deps "$FIX/smallalt"
 copy_deps "$FIX/sigprotect"
 copy_deps "$FIX/cloexec"
 copy_deps "$FIX/linklock"
+copy_deps "$FIX/ttyfg"
 copy_deps "$FIX/mtexec"
 
 if [ -x "$ROOT/bin/curl" ] && command -v python3 >/dev/null 2>&1; then
@@ -352,6 +355,14 @@ if [ -x "$ROOT/bin/dash" ]; then
 	run_engine -r "$ROOT" -- /bin/dash -c 'exec /bin/dash -c "echo nested-dash-ok"'
 	expect_eq "nested dash exec" "nested-dash-ok" "$OUT"
 fi
+if [ -x "$ROOT/bin/bash" ] && command -v python3 >/dev/null 2>&1; then
+	if pty_out=$(python3 "$HERE/pty-test.py" "$ENGINE" "$ROOT" 2>&1); then
+		ok "interactive pty and job control"
+	else
+		no "interactive pty and job control" "$pty_out"
+	fi
+fi
+
 if [ -x "$ROOT/bin/curl" ]; then
 	run_engine -r "$ROOT" -- /bin/curl -s file:///etc/hostname
 	expect_eq "curl reads a guest file URL" "xyzroot-guest" "$OUT"
