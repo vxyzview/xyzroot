@@ -120,14 +120,14 @@ seccomp-BPF filter (installed in the engine process)
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [52899801568](https://github.com/vxyzview/xyzroot/actions/runs/52899801568) (commit `e5d958a`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [53011401476](https://github.com/vxyzview/xyzroot/actions/runs/53011401476) (commit `efefd67`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
 
-- Host x86_64 and aarch64: unit tests; **71/71** systrap; **68/68** `PTRACE_SEIZE` fallback; **69/69** pure ptrace; `TracerPid: 0` asserted.
+- Host x86_64 and aarch64: unit tests; **72/72** systrap; **69/69** `PTRACE_SEIZE` fallback; **70/70** pure ptrace; `TracerPid: 0` asserted.
 - Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
-- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **68/68** and **69/69** on the ptrace modes; UBSan **71/71** on systrap.
+- Sanitizers: ASan+UBSan unit tests; ASan+UBSan **69/69** and **70/70** on the ptrace modes; UBSan **72/72** on systrap.
 - Android x86_64 emulators: **every API level 26–36**, each in default systrap (`TracerPid: 0`), `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1` and `XYZROOT_DEBUG=1`.
 - Android x86 emulators: **API 26–29**, each in all four modes.
-- Android/bionic x86_64 static build on the Linux kernel: **71/71** systrap, **69/69** forced ptrace.
+- Android/bionic x86_64 static build on the Linux kernel: **72/72** systrap, **70/70** forced ptrace.
 - Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
 - Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
 - All builds use `-Wall -Wextra -Werror -Wdeprecated-declarations`.
