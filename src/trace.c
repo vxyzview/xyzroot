@@ -1672,23 +1672,45 @@ struct xyz_link_track {
 };
 static struct xyz_link_track g_link_track[XYZ_LINK_TRACK_MAX];
 static int g_link_track_count;
+static int g_link_track_lock;
+
+static void link_track_lock(void)
+{
+	while (__atomic_exchange_n(&g_link_track_lock, 1,
+				    __ATOMIC_ACQUIRE) != 0)
+		__asm__ __volatile__("" ::: "memory");
+}
+
+static void link_track_unlock(void)
+{
+	__atomic_store_n(&g_link_track_lock, 0, __ATOMIC_RELEASE);
+}
 
 int xyz_emulated_link_extra(const char *host_path)
 {
-	if (!host_path || g_link_track_count == 0)
+	if (!host_path ||
+	    __atomic_load_n(&g_link_track_count, __ATOMIC_ACQUIRE) == 0)
 		return 0;
-	for (int i = 0; i < g_link_track_count; i++) {
-		if (strcmp(g_link_track[i].path, host_path) == 0)
-			return g_link_track[i].extra;
+	link_track_lock();
+	int extra = 0;
+	int count = g_link_track_count;
+	for (int i = 0; i < count; i++) {
+		if (strcmp(g_link_track[i].path, host_path) == 0) {
+			extra = g_link_track[i].extra;
+			break;
+		}
 	}
-	return 0;
+	link_track_unlock();
+	return extra;
 }
 
 static void link_track_add(const char *host_path)
 {
+	link_track_lock();
 	for (int i = 0; i < g_link_track_count; i++) {
 		if (strcmp(g_link_track[i].path, host_path) == 0) {
 			g_link_track[i].extra++;
+			link_track_unlock();
 			return;
 		}
 	}
@@ -1697,8 +1719,11 @@ static void link_track_add(const char *host_path)
 			 sizeof(g_link_track[g_link_track_count].path),
 			 host_path);
 		g_link_track[g_link_track_count].extra = 1;
-		g_link_track_count++;
+		__atomic_store_n(&g_link_track_count,
+				  g_link_track_count + 1,
+				  __ATOMIC_RELEASE);
 	}
+	link_track_unlock();
 }
 
 static long copy_link_fallback(const char *src, const char *dst)
