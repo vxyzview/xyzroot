@@ -10,6 +10,8 @@ engine, rootfs = sys.argv[1], sys.argv[2]
 
 
 def read_until(fd, needle, timeout=8.0):
+    if isinstance(needle, str):
+        needle = needle.encode()
     data = b""
     end = time.time() + timeout
     while time.time() < end:
@@ -31,7 +33,7 @@ def read_until(fd, needle, timeout=8.0):
         if not chunk:
             break
         data += chunk
-        if needle.encode() in data:
+        if needle in data:
             return data
     return data
 
