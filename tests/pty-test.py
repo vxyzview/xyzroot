@@ -6,7 +6,8 @@ import select
 import sys
 import time
 
-engine, rootfs = sys.argv[1], sys.argv[2]
+engine, rootfs, ttyfg = sys.argv[1], sys.argv[2], sys.argv[3]
+native = engine == "native"
 
 
 def read_until(fd, needle, timeout=8.0):
@@ -18,7 +19,7 @@ def read_until(fd, needle, timeout=8.0):
         r, _, _ = select.select([fd], [], [], 0.2)
         if not r:
             try:
-                pid, status = os.waitpid(child, os.WNOHANG)
+                pid, _ = os.waitpid(child, os.WNOHANG)
                 if pid:
                     break
             except ChildProcessError:
@@ -38,29 +39,41 @@ def read_until(fd, needle, timeout=8.0):
     return data
 
 
+def fail(code, output):
+    print(output.decode(errors="replace"))
+    try:
+        os.kill(child, 9)
+    except ProcessLookupError:
+        pass
+    try:
+        os.waitpid(child, 0)
+    except ChildProcessError:
+        pass
+    sys.exit(code)
+
+
 child, fd = pty.fork()
 if child == 0:
     os.environ["TERM"] = "xterm"
-    os.execv(engine, [engine, "-r", rootfs, "--", "/bin/bash", "-i"])
+    if native:
+        os.execv("/bin/bash", ["bash", "-i"])
+    else:
+        os.execv(engine, [engine, "-r", rootfs, "--", "/bin/bash", "-i"])
 
-
+time.sleep(0.4)
 out = b""
-out += read_until(fd, b"# ")
-os.write(fd, b"echo PTY_OK\n")
+os.write(fd, b'echo PTY_"OK"\n')
 out += read_until(fd, b"PTY_OK")
-if b"Stopped" in out:
-    print(out.decode(errors="replace"))
-    sys.exit(1)
-os.write(fd, b"/bin/ttyfg\n")
+if b"PTY_OK" not in out or b"Stopped" in out:
+    fail(1, out)
+os.write(fd, (ttyfg + "\n").encode())
 out += read_until(fd, b"ttyfg-ok")
 if b"ttyfg-ok" not in out or b"Stopped" in out:
-    print(out.decode(errors="replace"))
-    sys.exit(2)
-os.write(fd, b"/bin/bash -c 'echo CHILD_OK'\n")
+    fail(2, out)
+os.write(fd, b"/bin/bash -c 'echo CHILD_\"OK\"'\n")
 out += read_until(fd, b"CHILD_OK")
 if b"CHILD_OK" not in out or b"Stopped" in out:
-    print(out.decode(errors="replace"))
-    sys.exit(3)
+    fail(3, out)
 os.write(fd, b"exit\n")
 try:
     os.waitpid(child, 0)

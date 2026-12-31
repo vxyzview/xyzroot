@@ -356,7 +356,12 @@ if [ -x "$ROOT/bin/dash" ]; then
 	expect_eq "nested dash exec" "nested-dash-ok" "$OUT"
 fi
 if [ -x "$ROOT/bin/bash" ] && command -v python3 >/dev/null 2>&1; then
-	if pty_out=$(python3 "$HERE/pty-test.py" "$ENGINE" "$ROOT" 2>&1); then
+	if pty_out=$(python3 "$HERE/pty-test.py" "native" - "$ROOT/bin/ttyfg" 2>&1); then
+		ok "native interactive pty control"
+	else
+		no "native interactive pty control" "$pty_out"
+	fi
+	if pty_out=$(python3 "$HERE/pty-test.py" "$ENGINE" "$ROOT" "/bin/ttyfg" 2>&1); then
 		ok "interactive pty and job control"
 	else
 		no "interactive pty and job control" "$pty_out"
