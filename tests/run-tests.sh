@@ -77,6 +77,14 @@ for applet in sh cat echo ls id pwd stat chmod mkdir rmdir rm mv cp ln \
 	ln -sf busybox "$ROOT/bin/$applet"
 done
 printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
+printf '127.0.0.1 localhost\n' > "$ROOT/etc/hosts"
+printf 'hosts: files dns\n' > "$ROOT/etc/nsswitch.conf"
+for nss in /lib/*/libnss_files.so.2 /usr/lib/*/libnss_files.so.2; do
+	if [ -e "$nss" ]; then
+		mkdir -p "$ROOT$(dirname "$nss")"
+		cp -L "$nss" "$ROOT$nss"
+	fi
+done
 printf 'hello from rootfs\n' > "$ROOT/hello.txt"
 ln -sf /etc/hostname "$ROOT/linkabs"
 ln -sf /etc/passwd "$ROOT/escape"
@@ -352,6 +360,9 @@ if [ -x "$ROOT/bin/curl" ]; then
 		run_engine -r "$ROOT" -- /bin/curl -fsS --noproxy '*' \
 			"http://127.0.0.1:$http_port/"
 		expect_eq "curl fetches over localhost HTTP" "curl-http-ok" "$OUT"
+		run_engine -r "$ROOT" -- /bin/curl -fsS --noproxy '*' \
+			"http://localhost:$http_port/"
+		expect_eq "curl resolves localhost over hostname" "curl-http-ok" "$OUT"
 	fi
 fi
 
