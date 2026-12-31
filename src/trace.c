@@ -2917,9 +2917,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 				  __ATOMIC_RELEASE);
 	if (is_exec) {
 		__atomic_store_n(&g_exec_lock, 0, __ATOMIC_RELEASE);
-		if (!do_jump)
-			__atomic_store_n(&g_exec_in_progress, 0,
-					  __ATOMIC_RELEASE);
+		__atomic_store_n(&g_exec_in_progress, 0, __ATOMIC_RELEASE);
 	}
 	if (do_jump) {
 		reset_guest_signals();
