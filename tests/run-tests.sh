@@ -122,6 +122,10 @@ if [ -x /bin/dash ]; then
 	cp /bin/dash "$ROOT/bin/dash"
 	copy_deps /bin/dash
 fi
+if [ -x /usr/bin/curl ]; then
+	cp /usr/bin/curl "$ROOT/bin/curl"
+	copy_deps /usr/bin/curl
+fi
 copy_deps "$FIX/dirtest"
 copy_deps "$FIX/threadtest"
 copy_deps "$FIX/sigreset"
@@ -310,6 +314,10 @@ if [ -x "$ROOT/bin/dash" ]; then
 	expect_eq "host dash runs in the guest" "dash-ok" "$OUT"
 	run_engine -r "$ROOT" -- /bin/dash -c 'exec /bin/dash -c "echo nested-dash-ok"'
 	expect_eq "nested dash exec" "nested-dash-ok" "$OUT"
+fi
+if [ -x "$ROOT/bin/curl" ]; then
+	run_engine -r "$ROOT" -- /bin/curl -s file:///etc/hostname
+	expect_eq "curl reads a guest file URL" "xyzroot-guest" "$OUT"
 fi
 
 run_engine -r "$ROOT" -- /bin/dyntest
