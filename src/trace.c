@@ -137,6 +137,7 @@ struct tid_state {
 	int cwd_valid;
 	uint32_t cwd_gen;
 	char cwd_guest[XYZ_PATH_MAX];
+	int sigsys_blocked;
 };
 
 static struct tid_state g_tids[XYZ_MAX_TIDS];
@@ -162,8 +163,7 @@ static volatile int g_handler_active;
 static int g_exec_lock;
 static unsigned char g_guest_sig_dirty[65];
 static volatile sig_atomic_t g_exec_in_progress;
-static volatile pid_t g_active_sigsys[128];
-static volatile pid_t g_sigsys_blocked[128];
+static volatile pid_t g_active_sigsys[1024];
 #if defined(__LP64__)
 static unsigned char g_guest_sigsys_action[32];
 #endif
@@ -184,8 +184,6 @@ static struct tid_state g_systrap_fallback;
 static int g_systrap_fallback_lock;
 static volatile pid_t g_process_pid;
 
-static int blocked_sigsys_get(pid_t tid);
-static void blocked_sigsys_set(pid_t tid, int blocked);
 #endif
 
 int xyz_is_engine_ip(unsigned long ip)
@@ -2377,7 +2375,7 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st)
 		}
 		uint64_t old_mask = 0;
 		memcpy(&old_mask, &uc->uc_sigmask, sizeof(old_mask));
-		int prev = blocked_sigsys_get(tid);
+		int prev = st->sigsys_blocked;
 		if (oldsetp) {
 			uint64_t visible_old = old_mask;
 			if (prev)
@@ -2423,7 +2421,7 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st)
 			new_mask &= ~(1ULL << (SIGSYS - 1));
 			memcpy(&uc->uc_sigmask, &new_mask, sizeof(new_mask));
 			if (new_prev != prev)
-				blocked_sigsys_set(tid, new_prev);
+				st->sigsys_blocked = new_prev;
 		}
 		xyz_uc_set_ret(ucp, 0);
 		return 0;
@@ -2706,40 +2704,6 @@ static int mark_active_sigsys(pid_t tid, int *slot_out)
 	return 1;
 }
 
-static int blocked_sigsys_get(pid_t tid)
-{
-	for (int i = 0; i < (int)(sizeof(g_sigsys_blocked) /
-				  sizeof(g_sigsys_blocked[0])); i++) {
-		if (__atomic_load_n(&g_sigsys_blocked[i], __ATOMIC_ACQUIRE) ==
-		    tid)
-			return 1;
-	}
-	return 0;
-}
-
-static void blocked_sigsys_set(pid_t tid, int blocked)
-{
-	for (int i = 0; i < (int)(sizeof(g_sigsys_blocked) /
-				  sizeof(g_sigsys_blocked[0])); i++) {
-		pid_t cur = tid;
-		if (__atomic_load_n(&g_sigsys_blocked[i], __ATOMIC_ACQUIRE) ==
-		    tid)
-			__atomic_compare_exchange_n(&g_sigsys_blocked[i], &cur, 0,
-						     0, __ATOMIC_ACQ_REL,
-						     __ATOMIC_ACQUIRE);
-	}
-	if (!blocked)
-		return;
-	for (int i = 0; i < (int)(sizeof(g_sigsys_blocked) /
-				  sizeof(g_sigsys_blocked[0])); i++) {
-		pid_t zero = 0;
-		if (__atomic_compare_exchange_n(&g_sigsys_blocked[i], &zero,
-						 tid, 0, __ATOMIC_ACQ_REL,
-						 __ATOMIC_ACQUIRE))
-			return;
-	}
-}
-
 static void unmark_active_sigsys(int slot)
 {
 	if (slot >= 0 &&
@@ -2770,7 +2734,6 @@ static void systrap_reset_after_fork(pid_t pid)
 	memset(g_systrap_hash, 0, sizeof(g_systrap_hash));
 	g_systrap_next = 0;
 	memset((void *)g_active_sigsys, 0, sizeof(g_active_sigsys));
-	memset((void *)g_sigsys_blocked, 0, sizeof(g_sigsys_blocked));
 	xyz_cache_after_fork();
 	xyz_mem_after_fork();
 }

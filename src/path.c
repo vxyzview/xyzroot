@@ -410,6 +410,16 @@ static int g_cache_locks[XYZ_CACHE_SETS];
 static uint32_t g_cache_gen = 1;
 static uint32_t g_cache_tick = 1;
 
+/* Small direct-mapped cache of verified real (non-symlink) directories.
+ * Clearing the main cache (on any mutation) also invalidates this one. */
+#define XYZ_DIR_CACHE_SIZE 1024
+struct dir_cache_entry {
+	uint32_t hash;
+	uint32_t gen;
+	char path[XYZ_CACHE_KEY_MAX];
+};
+static struct dir_cache_entry g_dir_cache[XYZ_DIR_CACHE_SIZE];
+
 static void cache_set_lock(int set)
 {
 	while (__atomic_exchange_n(&g_cache_locks[set], 1,
@@ -509,6 +519,36 @@ static void cache_store(const char *key, int follow,
 	e->passthrough = res->passthrough;
 	copy_string(e->key, sizeof(e->key), key);
 	copy_string(e->host, sizeof(e->host), res->host);
+	cache_set_unlock(set);
+}
+
+static int dir_cache_lookup(const char *canon)
+{
+	uint32_t h = hash_str(canon);
+	int idx = (int)(h & (XYZ_DIR_CACHE_SIZE - 1));
+	int set = idx;
+	cache_set_lock(set);
+	uint32_t gen = __atomic_load_n(&g_cache_gen, __ATOMIC_ACQUIRE);
+	int hit = g_dir_cache[idx].gen == gen &&
+		  g_dir_cache[idx].hash == h &&
+		  strcmp(g_dir_cache[idx].path, canon) == 0;
+	cache_set_unlock(set);
+	return hit;
+}
+
+static void dir_cache_store(const char *canon)
+{
+	if (strlen(canon) >= XYZ_CACHE_KEY_MAX)
+		return;
+	uint32_t h = hash_str(canon);
+	int idx = (int)(h & (XYZ_DIR_CACHE_SIZE - 1));
+	int set = idx;
+	cache_set_lock(set);
+	g_dir_cache[idx].gen = __atomic_load_n(&g_cache_gen,
+						__ATOMIC_ACQUIRE);
+	g_dir_cache[idx].hash = h;
+	copy_string(g_dir_cache[idx].path,
+		     sizeof(g_dir_cache[idx].path), canon);
 	cache_set_unlock(set);
 }
 
@@ -670,11 +710,20 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 			continue;
 		}
 
+		/* For an intermediate component, a previously verified real
+		 * directory needs no further lstat. */
+		int cached_dir = *rest != '\0' && dir_cache_lookup(canon);
 		struct stat st;
-		int lst_rc = lstat(host, &st);
+		memset(&st, 0, sizeof(st));
+		if (cached_dir)
+			st.st_mode = S_IFDIR;
+		int lst_rc = cached_dir ? 0 : lstat(host, &st);
 		if (lst_rc != 0 && *rest != '\0' &&
 		    !is_bind_ancestor(canon))
 			return -errno;
+		if (!cached_dir && lst_rc == 0 &&
+		    S_ISDIR(st.st_mode) && *rest != '\0')
+			dir_cache_store(canon);
 		if (lst_rc == 0 && S_ISLNK(st.st_mode)) {
 			char target[XYZ_PATH_MAX];
 			ssize_t n = readlink(host, target, sizeof(target) - 1);
