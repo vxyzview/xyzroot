@@ -12,8 +12,11 @@
  * procfs magic links (self/exe, self/fd/N) and device nodes working.
  */
 #include "xyzroot.h"
+#include "arch.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 
 struct xyz_rootfs xyz_root;
@@ -41,6 +44,42 @@ static int copy_string(char *dst, size_t cap, const char *src)
 	memmove(dst, src, n + 1);
 	return 0;
 }
+
+static int join_path(char *dst, size_t cap, const char *a, const char *b)
+{
+	size_t al = strlen(a);
+	size_t bl = strlen(b);
+	if (al + bl + 1 > cap)
+		return -ENAMETOOLONG;
+	memcpy(dst, a, al);
+	memcpy(dst + al, b, bl + 1);
+	return 0;
+}
+
+#if defined(__LP64__)
+static long raw_lstat64(const char *path, struct stat *st)
+{
+	return xyz_raw_syscall(SYS_newfstatat, AT_FDCWD, (long)path,
+				(long)st, AT_SYMLINK_NOFOLLOW, 0, 0);
+}
+
+static long raw_readlink64(const char *path, char *buf, size_t cap)
+{
+	return xyz_raw_syscall(SYS_readlinkat, AT_FDCWD, (long)path,
+				(long)buf, (long)cap, 0, 0);
+}
+#else
+static long raw_lstat64(const char *path, struct stat *st)
+{
+	return lstat(path, st) == 0 ? 0 : -errno;
+}
+
+static long raw_readlink64(const char *path, char *buf, size_t cap)
+{
+	ssize_t n = readlink(path, buf, cap);
+	return n < 0 ? (long)-errno : (long)n;
+}
+#endif
 
 void xyz_normalize_guest(const char *in, char *out, size_t cap)
 {
@@ -271,14 +310,12 @@ static int map_guest_to_host(const char *guest, char *host, size_t cap,
 			if (guest[1] == '\0') {
 				if (copy_string(host, cap, b->src))
 					return -ENAMETOOLONG;
-			} else if (snprintf(host, cap, "%s%s", b->src,
-					    guest) >= (int)cap) {
+			} else if (join_path(host, cap, b->src, guest) < 0) {
 				return -ENAMETOOLONG;
 			}
 		} else {
 			const char *suffix = guest + b->dst_len;
-			if (snprintf(host, cap, "%s%s", b->src,
-				     suffix) >= (int)cap)
+			if (join_path(host, cap, b->src, suffix) < 0)
 				return -ENAMETOOLONG;
 		}
 		if (loc_out)
@@ -294,7 +331,7 @@ static int map_guest_to_host(const char *guest, char *host, size_t cap,
 		if (copy_string(host, cap, guest))
 			return -ENAMETOOLONG;
 	} else {
-		if (snprintf(host, cap, "%s%s", xyz_root.host, guest) >= (int)cap)
+		if (join_path(host, cap, xyz_root.host, guest) < 0)
 			return -ENAMETOOLONG;
 	}
 	if (loc_out)
@@ -382,7 +419,7 @@ int xyz_map_host_to_guest(const char *host, char *guest, size_t cap)
 		if (copy_string(guest, cap, suffix))
 			return -1;
 	} else {
-		if (snprintf(guest, cap, "%s%s", b->dst, suffix) >= (int)cap)
+		if (join_path(guest, cap, b->dst, suffix) < 0)
 			return -1;
 	}
 	return 0;
@@ -717,18 +754,18 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 		memset(&st, 0, sizeof(st));
 		if (cached_dir)
 			st.st_mode = S_IFDIR;
-		int lst_rc = cached_dir ? 0 : lstat(host, &st);
+		int lst_rc = cached_dir ? 0 : (int)raw_lstat64(host, &st);
 		if (lst_rc != 0 && *rest != '\0' &&
 		    !is_bind_ancestor(canon))
-			return -errno;
+			return lst_rc;
 		if (!cached_dir && lst_rc == 0 &&
 		    S_ISDIR(st.st_mode) && *rest != '\0')
 			dir_cache_store(canon);
 		if (lst_rc == 0 && S_ISLNK(st.st_mode)) {
 			char target[XYZ_PATH_MAX];
-			ssize_t n = readlink(host, target, sizeof(target) - 1);
+			long n = raw_readlink64(host, target, sizeof(target) - 1);
 			if (n <= 0)
-				return n < 0 ? -errno : -EIO;
+				return n < 0 ? (int)n : -EIO;
 			if ((size_t)n >= sizeof(target) - 1)
 				return -ENAMETOOLONG;
 			target[n] = '\0';

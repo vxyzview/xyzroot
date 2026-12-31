@@ -60,6 +60,7 @@ $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/cl
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/linklock" "$HERE/fixtures/linklock.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/ttyfg" "$HERE/fixtures/ttyfg.c" || exit 2
 $CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/mtexec" "$HERE/fixtures/mtexec.c" || exit 2
+$CC -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -pthread -o "$FIX/forkmt" "$HERE/fixtures/forkmt.c" || exit 2
 HAVE_STATIC_PIE=0
 if $CC -static-pie -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/staticpie" "$HERE/fixtures/staticpie.c" 2>/dev/null; then
 	HAVE_STATIC_PIE=1
@@ -111,6 +112,7 @@ cp "$FIX/cloexec" "$ROOT/bin/cloexec"
 cp "$FIX/linklock" "$ROOT/bin/linklock"
 cp "$FIX/ttyfg" "$ROOT/bin/ttyfg"
 cp "$FIX/mtexec" "$ROOT/bin/mtexec"
+cp "$FIX/forkmt" "$ROOT/bin/forkmt"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 [ "$HAVE_STATIC_BIN" = 1 ] && cp "$FIX/textmod" "$ROOT/bin/textmod"
 
@@ -155,6 +157,7 @@ copy_deps "$FIX/cloexec"
 copy_deps "$FIX/linklock"
 copy_deps "$FIX/ttyfg"
 copy_deps "$FIX/mtexec"
+copy_deps "$FIX/forkmt"
 
 if [ -x "$ROOT/bin/curl" ] && command -v python3 >/dev/null 2>&1; then
 	mkdir -p "$WORK/www"
@@ -451,6 +454,9 @@ expect_eq "symlink target is not rewritten" "/etc/hostname" "$OUT"
 # ---- threads, fork, dirfds -----------------------------------------
 run_engine -r "$ROOT" -- /bin/threadtest
 expect_contains "pthreads complete" "counter=1600" "$OUT"
+run_engine -r "$ROOT" -- /bin/forkmt
+expect_eq "fork while another thread is trapping" $'forkmt-child-ok
+forkmt-ok' "$OUT"
 expect_contains "fork child exit code" "forkexit=42" "$OUT"
 expect_contains "fork child cwd" "forkchild cwd=/ uid=0" "$OUT"
 

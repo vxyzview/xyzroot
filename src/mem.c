@@ -265,16 +265,20 @@ int xyz_mem_read(pid_t tid, unsigned long addr, void *buf, size_t len)
 		int dc = direct_copy(tid, buf, (const void *)addr, len);
 		if (dc <= 0)
 			return dc;
-		pid_t self = xyz_mem_self_pid > 0 ?
-xyz_mem_self_pid : getpid();
-		ssize_t n;
+		pid_t self = xyz_mem_self_pid > 0 ? xyz_mem_self_pid : getpid();
+		long n;
 		do {
-			n = process_vm_readv(self, &li, 1, &ri, 1, 0);
-		} while (n < 0 && errno == EINTR);
-		return n == (ssize_t)len ? 0 : -EFAULT;
+			n = xyz_raw_syscall(SYS_process_vm_readv, self,
+					      (long)&li, 1, (long)&ri, 1, 0);
+		} while (n == -EINTR);
+		return n == (long)len ? 0 : (n < 0 ? (int)n : -EFAULT);
 	}
-	ssize_t n = process_vm_readv(tid, &li, 1, &ri, 1, 0);
-	if (n == (ssize_t)len)
+	long n;
+	do {
+		n = xyz_raw_syscall(SYS_process_vm_readv, tid,
+				      (long)&li, 1, (long)&ri, 1, 0);
+	} while (n == -EINTR);
+	if (n == (long)len)
 		return 0;
 	return peek_words(tid, addr, buf, len);
 }
@@ -291,17 +295,20 @@ int xyz_mem_write(pid_t tid, unsigned long addr, const void *buf, size_t len)
 		int dc = direct_copy(tid, (void *)addr, buf, len);
 		if (dc <= 0)
 			return dc;
-		pid_t self = xyz_mem_self_pid > 0 ?
-xyz_mem_self_pid : getpid();
-		ssize_t n;
+		pid_t self = xyz_mem_self_pid > 0 ? xyz_mem_self_pid : getpid();
+		long n;
 		do {
-			n = process_vm_writev(self, &li, 1, &ri, 1, 0);
-		} while (n < 0 && errno == EINTR);
-		return n == (ssize_t)len ?
-0 : -EFAULT;
+			n = xyz_raw_syscall(SYS_process_vm_writev, self,
+					      (long)&li, 1, (long)&ri, 1, 0);
+		} while (n == -EINTR);
+		return n == (long)len ? 0 : (n < 0 ? (int)n : -EFAULT);
 	}
-	ssize_t n = process_vm_writev(tid, &li, 1, &ri, 1, 0);
-	if (n == (ssize_t)len)
+	long n;
+	do {
+		n = xyz_raw_syscall(SYS_process_vm_writev, tid,
+				      (long)&li, 1, (long)&ri, 1, 0);
+	} while (n == -EINTR);
+	if (n == (long)len)
 		return 0;
 	return poke_words(tid, addr, buf, len);
 }

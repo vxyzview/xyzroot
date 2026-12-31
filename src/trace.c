@@ -20,6 +20,7 @@
 
 #include <dirent.h>
 #include <elf.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <sched.h>
 #include <signal.h>
@@ -161,6 +162,7 @@ static struct xyz_ip_range g_exec_ranges[64];
 static int g_exec_range_count;
 static volatile int g_handler_active;
 static int g_exec_lock;
+static int g_systrap_serial;
 static unsigned char g_guest_sig_dirty[65];
 static volatile sig_atomic_t g_exec_in_progress;
 static volatile pid_t g_active_sigsys[1024];
@@ -216,6 +218,64 @@ static int copy_str(char *dst, size_t cap, const char *src)
 	return 0;
 }
 
+static int append_text(char *buf, size_t cap, size_t *off, const char *text)
+{
+	size_t n = strlen(text);
+	if (*off + n + 1 > cap)
+		return -1;
+	memcpy(buf + *off, text, n);
+	*off += n;
+	buf[*off] = '\0';
+	return 0;
+}
+
+static int append_number(char *buf, size_t cap, size_t *off,
+			  unsigned long value)
+{
+	char tmp[32];
+	int n = 0;
+	do {
+		tmp[n++] = (char)('0' + value % 10);
+		value /= 10;
+	} while (value != 0);
+	if (*off + (size_t)n + 1 > cap)
+		return -1;
+	while (n > 0)
+		buf[(*off)++] = tmp[--n];
+	buf[*off] = '\0';
+	return 0;
+}
+
+static int proc_tid_path(char *buf, size_t cap, pid_t tid, const char *leaf)
+{
+	size_t off = 0;
+	buf[0] = '\0';
+	if (append_text(buf, cap, &off, "/proc/") < 0 ||
+	    append_number(buf, cap, &off, (unsigned long)(unsigned int)tid) < 0 ||
+	    append_text(buf, cap, &off, "/") < 0 ||
+	    append_text(buf, cap, &off, leaf) < 0)
+		return -1;
+	return 0;
+}
+
+static int proc_fd_path(char *buf, size_t cap, pid_t tid, int fd)
+{
+	size_t off = 0;
+	buf[0] = '\0';
+	if (append_text(buf, cap, &off, "/proc/") < 0 ||
+	    append_number(buf, cap, &off, (unsigned long)(unsigned int)tid) < 0 ||
+	    append_text(buf, cap, &off, "/fd/") < 0 ||
+	    append_number(buf, cap, &off, (unsigned long)(unsigned int)fd) < 0)
+		return -1;
+	return 0;
+}
+
+static long engine_readlink(const char *path, char *buf, size_t cap)
+{
+	return xyz_raw_syscall(SYS_readlinkat, AT_FDCWD, (long)path,
+				(long)buf, (long)cap, 0, 0);
+}
+
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 static int is_self_exe_path(const char *host_path, pid_t tid)
 {
@@ -225,7 +285,8 @@ static int is_self_exe_path(const char *host_path, pid_t tid)
 	    strcmp(host_path, "/proc/thread-self/exe") == 0)
 		return 1;
 	char proc[64];
-	snprintf(proc, sizeof(proc), "/proc/%d/exe", (int)tid);
+	if (proc_tid_path(proc, sizeof(proc), tid, "exe") < 0)
+		return 0;
 	return strcmp(host_path, proc) == 0;
 }
 #endif
@@ -407,8 +468,11 @@ static int get_guest_cwd(pid_t tid, struct tid_state *st, char *out, size_t cap)
 
 	char proc[64];
 	char host[XYZ_PATH_MAX];
-	snprintf(proc, sizeof(proc), "/proc/%d/cwd", (int)tid);
-	ssize_t n = readlink(proc, host, sizeof(host) - 1);
+	if (proc_tid_path(proc, sizeof(proc), tid, "cwd") < 0) {
+		copy_str(out, cap, "/");
+		return 0;
+	}
+	long n = engine_readlink(proc, host, sizeof(host) - 1);
 	if (n <= 0) {
 		copy_str(out, cap, "/");
 		return 0;
@@ -432,11 +496,11 @@ static int get_dirfd_guest(pid_t tid, int dirfd, char *out, size_t cap)
 {
 	char host[XYZ_PATH_MAX];
 	char proc[64];
-	if (dirfd == AT_FDCWD)
-		snprintf(proc, sizeof(proc), "/proc/%d/cwd", (int)tid);
-	else
-		snprintf(proc, sizeof(proc), "/proc/%d/fd/%d", (int)tid, dirfd);
-	ssize_t n = readlink(proc, host, sizeof(host) - 1);
+	if ((dirfd == AT_FDCWD ?
+	     proc_tid_path(proc, sizeof(proc), tid, "cwd") :
+	     proc_fd_path(proc, sizeof(proc), tid, dirfd)) < 0)
+		return dirfd == AT_FDCWD ? -ESRCH : -EBADF;
+	long n = engine_readlink(proc, host, sizeof(host) - 1);
 	if (n <= 0)
 		return dirfd == AT_FDCWD ? -ESRCH : -EBADF;
 	host[n] = '\0';
@@ -1503,27 +1567,23 @@ static long finish_result(pid_t tid, struct tid_state *st, long ret)
 				char proc_path[XYZ_PATH_MAX];
 				const char *rp = host_path;
 				if (strncmp(host_path, "/proc/self/", 11) == 0) {
-					if (snprintf(proc_path,
-						     sizeof(proc_path),
-						     "/proc/%d/%s", (int)tid,
-						     host_path + 11) >=
-					    (int)sizeof(proc_path))
+					if (proc_tid_path(proc_path,
+							   sizeof(proc_path), tid,
+							   host_path + 11) < 0)
 						break;
 					rp = proc_path;
 				} else if (strncmp(host_path,
 						    "/proc/thread-self/",
 						    19) == 0) {
-					if (snprintf(proc_path,
-						     sizeof(proc_path),
-						     "/proc/%d/%s", (int)tid,
-						     host_path + 19) >=
-					    (int)sizeof(proc_path))
+					if (proc_tid_path(proc_path,
+							   sizeof(proc_path), tid,
+							   host_path + 19) < 0)
 						break;
 					rp = proc_path;
 				}
 				char target[XYZ_PATH_MAX];
-				ssize_t n = readlink(rp, target,
-						      sizeof(target) - 1);
+				long n = engine_readlink(rp, target,
+							  sizeof(target) - 1);
 				if (n > 0) {
 					target[n] = '\0';
 					char guest[XYZ_PATH_MAX];
@@ -2731,6 +2791,7 @@ static void systrap_reset_after_fork(pid_t pid)
 	g_systrap_alloc_lock = 0;
 	g_systrap_fallback_lock = 0;
 	g_sigaction_shadow_lock = 0;
+	g_systrap_serial = 0;
 	memset(g_systrap_hash, 0, sizeof(g_systrap_hash));
 	g_systrap_next = 0;
 	memset((void *)g_active_sigsys, 0, sizeof(g_active_sigsys));
@@ -2846,6 +2907,15 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		       );
 	if (__atomic_load_n(&g_exec_in_progress, __ATOMIC_ACQUIRE))
 		xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
+#if !defined(__LP64__)
+	while (__atomic_exchange_n(&g_systrap_serial, 1,
+				    __ATOMIC_ACQUIRE) != 0) {
+		if (__atomic_load_n(&g_exec_in_progress,
+				     __ATOMIC_ACQUIRE))
+			xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
+		__asm__ __volatile__("" ::: "memory");
+	}
+#endif
 	if (is_exec) {
 		int spins = 0;
 		while (__atomic_exchange_n(&g_exec_lock, 1,
@@ -2875,6 +2945,9 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		xyz_mem_self_pid = (pid_t)xyz_raw_syscall(SYS_getpid,
 							 0, 0, 0, 0, 0, 0);
 	int do_jump = systrap_handle(ucp, self_tid, st);
+#if !defined(__LP64__)
+	__atomic_store_n(&g_systrap_serial, 0, __ATOMIC_RELEASE);
+#endif
 	if (fallback)
 		__atomic_store_n(&g_systrap_fallback_lock, 0,
 				  __ATOMIC_RELEASE);
