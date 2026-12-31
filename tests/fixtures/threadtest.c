@@ -9,27 +9,29 @@ static volatile int counter;
 static void *worker(void *arg)
 {
 	int id = (int)(long)arg;
-	for (int i = 0; i < 50; i++) {
+	for (int i = 0; i < 200; i++) {
 		struct stat st;
 		char cwd[256];
-		if (stat("/etc/hostname", &st) == 0 && st.st_uid == 0)
+		char link[128];
+		ssize_t n = readlink("/linkabs", link, sizeof(link));
+		if (stat("/etc/hostname", &st) == 0 && st.st_uid == 0 &&
+		    getcwd(cwd, sizeof(cwd)) != NULL &&
+		    n > 0 && link[0] == '/')
 			__sync_fetch_and_add(&counter, 1);
-		if (!getcwd(cwd, sizeof(cwd)))
-			break;
 	}
 	return (void *)(long)(id + 1000);
 }
 
 int main(void)
 {
-	pthread_t t[4];
-	for (long i = 0; i < 4; i++) {
+	pthread_t t[8];
+	for (long i = 0; i < 8; i++) {
 		if (pthread_create(&t[i], NULL, worker, (void *)i) != 0) {
 			printf("pthread_create failed\n");
 			return 1;
 		}
 	}
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 8; i++) {
 		void *r;
 		pthread_join(t[i], &r);
 		printf("join %ld\n", (long)r);

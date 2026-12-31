@@ -450,7 +450,7 @@ expect_eq "symlink target is not rewritten" "/etc/hostname" "$OUT"
 
 # ---- threads, fork, dirfds -----------------------------------------
 run_engine -r "$ROOT" -- /bin/threadtest
-expect_contains "pthreads complete" "counter=200" "$OUT"
+expect_contains "pthreads complete" "counter=1600" "$OUT"
 expect_contains "fork child exit code" "forkexit=42" "$OUT"
 expect_contains "fork child cwd" "forkchild cwd=/ uid=0" "$OUT"
 

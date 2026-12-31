@@ -406,16 +406,44 @@ struct cache_entry {
 #define XYZ_CACHE_WAYS 2
 #define XYZ_CACHE_SETS (XYZ_CACHE_SIZE / XYZ_CACHE_WAYS)
 static struct cache_entry g_cache[XYZ_CACHE_SIZE];
+static int g_cache_locks[XYZ_CACHE_SETS];
 static uint32_t g_cache_gen = 1;
 static uint32_t g_cache_tick = 1;
 
+static void cache_set_lock(int set)
+{
+	while (__atomic_exchange_n(&g_cache_locks[set], 1,
+				    __ATOMIC_ACQUIRE) != 0) {
+		__asm__ __volatile__("" ::: "memory");
+	}
+}
+
+static void cache_set_unlock(int set)
+{
+	__atomic_store_n(&g_cache_locks[set], 0, __ATOMIC_RELEASE);
+}
+
 void xyz_cache_clear(void)
 {
-	g_cache_gen++;
-	if (g_cache_gen == 0) {
-		memset(g_cache, 0, sizeof(g_cache));
-		g_cache_gen = 1;
-	}
+	uint32_t gen = __atomic_add_fetch(&g_cache_gen, 1, __ATOMIC_ACQ_REL);
+	if (gen != 0)
+		return;
+	/* Wrapped after 4 billion invalidations; wipe under all set locks. */
+	for (int i = 0; i < XYZ_CACHE_SETS; i++)
+		cache_set_lock(i);
+	memset(g_cache, 0, sizeof(g_cache));
+	__atomic_store_n(&g_cache_gen, 1, __ATOMIC_RELEASE);
+	for (int i = 0; i < XYZ_CACHE_SETS; i++)
+		cache_set_unlock(i);
+}
+
+void xyz_cache_after_fork(void)
+{
+	for (int i = 0; i < XYZ_CACHE_SETS; i++)
+		__atomic_store_n(&g_cache_locks[i], 0, __ATOMIC_RELEASE);
+	/* A fork can snapshot a half-written entry.  Make all inherited
+	 * entries invalid rather than trusting them. */
+	(void)__atomic_add_fetch(&g_cache_gen, 1, __ATOMIC_ACQ_REL);
 }
 
 static uint32_t hash_str(const char *s)
@@ -431,21 +459,26 @@ static uint32_t hash_str(const char *s)
 static int cache_lookup(const char *key, int follow, struct xyz_resolved *out)
 {
 	uint32_t h = hash_str(key);
-	struct cache_entry *base =
-		&g_cache[(h % XYZ_CACHE_SETS) * XYZ_CACHE_WAYS];
+	int set = (int)(h % XYZ_CACHE_SETS);
+	cache_set_lock(set);
+	uint32_t gen = __atomic_load_n(&g_cache_gen, __ATOMIC_ACQUIRE);
+	struct cache_entry *base = &g_cache[set * XYZ_CACHE_WAYS];
 	for (int w = 0; w < XYZ_CACHE_WAYS; w++) {
 		struct cache_entry *e = &base[w];
-		if (e->gen != g_cache_gen || e->hash != h ||
+		if (e->gen != gen || e->hash != h ||
 		    e->follow != (unsigned char)follow)
 			continue;
 		if (strcmp(e->key, key) != 0)
 			continue;
-		e->stamp = ++g_cache_tick;
+		e->stamp = __atomic_add_fetch(&g_cache_tick, 1,
+						__ATOMIC_RELAXED);
 		out->loc = e->loc;
 		out->passthrough = e->passthrough;
 		copy_string(out->host, sizeof(out->host), e->host);
+		cache_set_unlock(set);
 		return 1;
 	}
+	cache_set_unlock(set);
 	return 0;
 }
 
@@ -455,25 +488,28 @@ static void cache_store(const char *key, int follow,
 	if (strlen(key) >= XYZ_CACHE_KEY_MAX)
 		return;
 	uint32_t h = hash_str(key);
-	struct cache_entry *base =
-		&g_cache[(h % XYZ_CACHE_SETS) * XYZ_CACHE_WAYS];
+	int set = (int)(h % XYZ_CACHE_SETS);
+	cache_set_lock(set);
+	uint32_t gen = __atomic_load_n(&g_cache_gen, __ATOMIC_ACQUIRE);
+	struct cache_entry *base = &g_cache[set * XYZ_CACHE_WAYS];
 	struct cache_entry *e = &base[0];
 	for (int w = 0; w < XYZ_CACHE_WAYS; w++) {
-		if (base[w].gen != g_cache_gen) {
+		if (base[w].gen != gen) {
 			e = &base[w];
 			break;
 		}
 		if (base[w].stamp < e->stamp)
 			e = &base[w];
 	}
-	e->gen = g_cache_gen;
+	e->gen = gen;
 	e->hash = h;
-	e->stamp = ++g_cache_tick;
+	e->stamp = __atomic_add_fetch(&g_cache_tick, 1, __ATOMIC_RELAXED);
 	e->follow = (unsigned char)follow;
 	e->loc = res->loc;
 	e->passthrough = res->passthrough;
 	copy_string(e->key, sizeof(e->key), key);
 	copy_string(e->host, sizeof(e->host), res->host);
+	cache_set_unlock(set);
 }
 
 /* ------------------------------------------------------------------ */
