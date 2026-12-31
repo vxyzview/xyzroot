@@ -2399,11 +2399,8 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st)
 			xyz_uc_set_ret(ucp, 0);
 			return 0;
 		}
-		if (signum > 0 &&
-		    signum < (int)sizeof(g_guest_sig_dirty))
-			__atomic_store_n(&g_guest_sig_dirty[signum], 1,
-					  __ATOMIC_RELEASE);
 		unsigned long act_ptr = act;
+		int caught = 1;
 #if defined(__LP64__)
 		unsigned char act_buf[32];
 		if (act && sigsetsize == 8) {
@@ -2412,6 +2409,10 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st)
 				xyz_uc_set_ret(ucp, -EFAULT);
 				return 0;
 			}
+			unsigned long handler = 0;
+			memcpy(&handler, act_buf, sizeof(handler));
+			caught = (handler != (unsigned long)SIG_DFL &&
+				  handler != (unsigned long)SIG_IGN);
 			uint64_t mask = 0;
 			memcpy(&mask, act_buf + sizeof(act_buf) -
 			       sizeof(mask), sizeof(mask));
@@ -2421,6 +2422,10 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st)
 			act_ptr = (unsigned long)act_buf;
 		}
 #endif
+		if (act && signum > 0 &&
+		    signum < (int)sizeof(g_guest_sig_dirty))
+			__atomic_store_n(&g_guest_sig_dirty[signum], caught,
+					  __ATOMIC_RELEASE);
 		int is_fault_sig = (signum == SIGSEGV ||
 				     signum == SIGBUS);
 		int restore_after = 0;
@@ -2745,11 +2750,6 @@ static void reset_guest_signals(void)
 			continue;
 		if (sig == SIGKILL || sig == SIGSTOP || sig == SIGSYS)
 			continue;
-		struct sigaction old;
-		if (sigaction(sig, NULL, &old) != 0)
-			continue;
-		if (old.sa_handler == SIG_DFL || old.sa_handler == SIG_IGN)
-			continue;
 		struct sigaction d;
 		memset(&d, 0, sizeof(d));
 		d.sa_handler = SIG_DFL;
@@ -2798,13 +2798,6 @@ static void unmark_active_sigsys(int slot)
 				  __ATOMIC_RELEASE);
 }
 
-static void clear_active_sigsys(void)
-{
-	for (int i = 0; i < (int)(sizeof(g_active_sigsys) /
-				  sizeof(g_active_sigsys[0])); i++)
-		__atomic_store_n(&g_active_sigsys[i], 0, __ATOMIC_RELEASE);
-}
-
 static void systrap_reset_after_fork(pid_t pid)
 {
 	/* A fork child inherits the address space of the calling thread but
@@ -2817,9 +2810,6 @@ static void systrap_reset_after_fork(pid_t pid)
 	g_systrap_fallback_lock = 0;
 	g_sigaction_shadow_lock = 0;
 	g_systrap_serial = 0;
-	memset(g_systrap_hash, 0, sizeof(g_systrap_hash));
-	g_systrap_next = 0;
-	memset((void *)g_active_sigsys, 0, sizeof(g_active_sigsys));
 	xyz_cache_after_fork();
 	xyz_mem_after_fork();
 }
@@ -2982,7 +2972,7 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 	}
 	if (do_jump) {
 		reset_guest_signals();
-		clear_active_sigsys();
+		unmark_active_sigsys(active_slot);
 		systrap_restore_guest_mask(ucp);
 		/* A fresh exec starts with no thread pointer; the new loader
 		 * or libc initializes its own TLS. */
