@@ -300,6 +300,48 @@ static struct tid_state *state_find(pid_t tid)
 	return NULL;
 }
 
+static void state_init(struct tid_state *t, pid_t tid)
+{
+	t->tid = tid;
+	t->active = 1;
+	t->initial_stop = 0;
+	t->fresh = 1;
+	t->sc_valid = 0;
+	t->sc_id = 0;
+	memset(&t->orig_regs, 0, sizeof(t->orig_regs));
+	memset(&t->pre_exit_regs, 0, sizeof(t->pre_exit_regs));
+	t->modified = 0;
+	t->need_exit = 0;
+	t->force_error = 0;
+	t->force_path_arg = -1;
+	t->post = XYZ_POST_NONE;
+	t->post_addr = t->post_addr2 = t->post_addr3 = 0;
+	t->post_size = 0;
+	t->block = NULL;
+	t->block_len = 0;
+	t->block_heap = 0;
+	t->path_off[0] = t->path_off[1] = 0;
+	t->path_arg[0] = t->path_arg[1] = 0;
+	t->path_passthrough[0] = t->path_passthrough[1] = 0;
+	t->npaths = 0;
+	t->has_argv = 0;
+	t->argv_off = 0;
+	t->argv_arg = 0;
+	t->argv_slots = NULL;
+	t->n_argv_slots = 0;
+	t->invalidates = 0;
+	t->invalidates_cwd = 0;
+	t->synth_ret = 0;
+	t->synth_value = 0;
+	t->in_syscall = 0;
+	t->seccomp_skip_entry = 0;
+	t->phase = PH_IDLE;
+	t->in_sigsys = 0;
+	t->cwd_valid = 0;
+	t->cwd_gen = 0;
+	t->sigsys_blocked = 0;
+}
+
 static struct tid_state *state_get(pid_t tid)
 {
 	struct tid_state *t = state_find(tid);
@@ -307,11 +349,7 @@ static struct tid_state *state_get(pid_t tid)
 		return t;
 	for (int i = 0; i < XYZ_MAX_TIDS; i++) {
 		if (!g_tids[i].active) {
-			memset(&g_tids[i], 0, sizeof(g_tids[i]));
-			g_tids[i].active = 1;
-			g_tids[i].tid = tid;
-			g_tids[i].phase = PH_IDLE;
-			g_tids[i].fresh = 1;
+			state_init(&g_tids[i], tid);
 			return &g_tids[i];
 		}
 	}
@@ -2613,21 +2651,53 @@ systrap_exit_thread(int sig)
 	__builtin_unreachable();
 }
 
+struct xyz_dirent64 {
+	uint64_t d_ino;
+	int64_t d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	char d_name[];
+} __attribute__((packed));
+
 static int task_tids(pid_t *out, int cap)
 {
-	DIR *d = opendir("/proc/self/task");
-	if (!d)
+	int fd = (int)xyz_raw_syscall(SYS_openat, AT_FDCWD,
+				      (long)"/proc/self/task",
+				      O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+				      0, 0, 0);
+	if (fd < 0)
 		return -1;
 	int n = 0;
-	struct dirent *de;
-	while ((de = readdir(d)) != NULL) {
-		if (de->d_name[0] < '0' || de->d_name[0] > '9')
-			continue;
-		if (n < cap)
-			out[n] = (pid_t)atoi(de->d_name);
-		n++;
+	char buf[4096];
+	for (;;) {
+		long r = xyz_raw_syscall(SYS_getdents64, fd, (long)buf,
+					  sizeof(buf), 0, 0, 0);
+		if (r <= 0)
+			break;
+		for (long off = 0; off < r;) {
+			struct xyz_dirent64 *de =
+				(struct xyz_dirent64 *)(buf + off);
+			if (de->d_reclen == 0)
+				break;
+			const char *name = de->d_name;
+			const char *name_end =
+				(const char *)de + de->d_reclen;
+			if (name < name_end && name[0] >= '0' &&
+			    name[0] <= '9') {
+				pid_t tid = 0;
+				const char *q = name;
+				while (q < name_end && *q >= '0' && *q <= '9')
+					tid = tid * 10 + (*q++ - '0');
+				if (q < name_end && *q == '\0') {
+					if (n < cap)
+						out[n] = tid;
+					n++;
+				}
+			}
+			off += de->d_reclen;
+		}
 	}
-	closedir(d);
+	(void)xyz_raw_syscall(SYS_close, fd, 0, 0, 0, 0, 0);
 	return n;
 }
 
@@ -2801,7 +2871,13 @@ static void unmark_active_sigsys(int slot)
 static void systrap_reset_after_fork(pid_t pid)
 {
 	/* A fork child inherits the address space of the calling thread but
-	 * none of the parent's other threads.  Drop their locks/states. */
+	 * none of the parent's other threads.  If no engine handler or
+	 * loader was active at the fork point, the inherited locks are all
+	 * free and the path cache is a valid snapshot we can keep warm. */
+	int unstable = g_handler_active != 0 || g_exec_lock != 0 ||
+		       g_exec_in_progress != 0 || g_systrap_alloc_lock != 0 ||
+		       g_systrap_fallback_lock != 0 ||
+		       g_sigaction_shadow_lock != 0 || g_systrap_serial != 0;
 	g_process_pid = pid;
 	g_exec_lock = 0;
 	g_handler_active = 0;
@@ -2810,7 +2886,7 @@ static void systrap_reset_after_fork(pid_t pid)
 	g_systrap_fallback_lock = 0;
 	g_sigaction_shadow_lock = 0;
 	g_systrap_serial = 0;
-	xyz_cache_after_fork();
+	xyz_cache_after_fork(pid, unstable);
 	xyz_mem_after_fork();
 }
 
@@ -2854,11 +2930,7 @@ static struct tid_state *systrap_state_get(pid_t tid, int *fallback)
 				break;
 			struct tid_state *np =
 				&g_systrap_tids[g_systrap_next++];
-			memset(np, 0, sizeof(*np));
-			np->active = 1;
-			np->tid = tid;
-			np->phase = PH_IDLE;
-			np->fresh = 1;
+			state_init(np, tid);
 			__atomic_store_n(&g_systrap_hash[idx2], np,
 					  __ATOMIC_RELEASE);
 			__atomic_store_n(&g_systrap_alloc_lock, 0,
