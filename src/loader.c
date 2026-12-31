@@ -133,7 +133,7 @@ static void close_cloexec_fds(void)
 					    0, 0, 0);
 	if (self_fd < 0)
 		return;
-	char buf[4096];
+	char buf[4096] = { 0 };
 	for (;;) {
 		long r = xyz_raw_syscall(SYS_getdents64, self_fd,
 					  (long)buf, sizeof(buf),
@@ -825,7 +825,6 @@ loader_tid : getpid();
 		if (kind != 0)
 			break;
 		close(fd);
-		fd = -1;
 		if (depth >= 3)
 			return -ELOOP;
 		int rr = resolve_in_guest(g_chain_interp[depth],
