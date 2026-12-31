@@ -454,11 +454,11 @@ expect_eq "symlink target is not rewritten" "/etc/hostname" "$OUT"
 # ---- threads, fork, dirfds -----------------------------------------
 run_engine -r "$ROOT" -- /bin/threadtest
 expect_contains "pthreads complete" "counter=1600" "$OUT"
+expect_contains "fork child exit code" "forkexit=42" "$OUT"
+expect_contains "fork child cwd" "forkchild cwd=/ uid=0" "$OUT"
 run_engine -r "$ROOT" -- /bin/forkmt
 expect_eq "fork while another thread is trapping" $'forkmt-child-ok
 forkmt-ok' "$OUT"
-expect_contains "fork child exit code" "forkexit=42" "$OUT"
-expect_contains "fork child cwd" "forkchild cwd=/ uid=0" "$OUT"
 
 run_engine -r "$ROOT" -- /bin/dirtest
 expect_eq "dirfd openat, chdir, fchdir, getcwd" \
