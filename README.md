@@ -81,6 +81,11 @@ Debugging environment:
 - `XYZROOT_NO_SECCOMP=1` — force the portable ptrace fallback.
 - `XYZROOT_NO_SYSTRAP=1` — force `PTRACE_SEIZE` + seccomp-`RET_TRACE`.
 - `XYZROOT_DEBUG=1` — verbose engine tracing.
+- `XYZROOT_CACHE_DIR=DIR` — shared cache generation file directory
+  (default: `<rootfs>/.xyzroot-cache.gen`). All xyzroot processes for the
+  same rootfs should share it so a mutation in one terminal tab invalidates
+  the cache in the others. xyzterm sets this to the app's private cache
+  directory.
 
 ## Architecture
 

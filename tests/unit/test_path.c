@@ -23,7 +23,8 @@ static void resolve_check(const char *name, const char *cwd,
 			   const char *expect_host)
 {
 	struct xyz_resolved res;
-	int rc = xyz_resolve(cwd, path, follow, &res);
+	struct xyz_scratch *sc = xyz_main_scratch();
+	int rc = xyz_resolve(cwd, path, follow, &res, sc);
 	if (expect_rc == 0) {
 		if (rc == 0)
 			check_eq(name, expect_host, res.host);
@@ -144,7 +145,8 @@ int main(void)
 		failures++;
 	}
 
-	xyz_normalize_guest("/a/../b//c/./", buf, sizeof(buf));
+	xyz_normalize_guest("/a/../b//c/./", buf, sizeof(buf),
+			     xyz_main_scratch());
 	check_eq("normalize", "/b/c", buf);
 
 	/* Cache hit, then invalidation */

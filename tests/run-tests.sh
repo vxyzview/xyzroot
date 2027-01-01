@@ -69,6 +69,34 @@ HAVE_STATIC_BIN=0
 if $CC -static -O2 -Wall -Wextra -Werror -Wdeprecated-declarations -fuse-ld=lld -o "$FIX/textmod" "$HERE/fixtures/textmod.c" 2>/dev/null; then
 	HAVE_STATIC_BIN=1
 fi
+HAVE_GO=0
+if command -v go >/dev/null 2>&1; then
+	cat > "$FIX/gostack.go" <<'GO'
+package main
+
+import (
+	"os"
+	"syscall"
+)
+
+func main() {
+	for i := 0; i < 200; i++ {
+		var st syscall.Stat_t
+		if err := syscall.Stat("/etc/hostname", &st); err != nil {
+			os.Exit(1)
+		}
+		f, err := os.Open("/etc/hostname")
+		if err != nil {
+			os.Exit(1)
+		}
+		f.Close()
+	}
+}
+GO
+	if CGO_ENABLED=0 go build -o "$FIX/gostack" "$FIX/gostack.go" 2>/dev/null; then
+		HAVE_GO=1
+	fi
+fi
 
 # ---- assemble the guest rootfs --------------------------------------
 cp "$BUSYBOX" "$ROOT/bin/busybox"
@@ -115,6 +143,7 @@ cp "$FIX/mtexec" "$ROOT/bin/mtexec"
 cp "$FIX/forkmt" "$ROOT/bin/forkmt"
 [ "$HAVE_STATIC_PIE" = 1 ] && cp "$FIX/staticpie" "$ROOT/bin/staticpie"
 [ "$HAVE_STATIC_BIN" = 1 ] && cp "$FIX/textmod" "$ROOT/bin/textmod"
+[ "$HAVE_GO" = 1 ] && cp "$FIX/gostack" "$ROOT/bin/gostack"
 
 # Copy every shared library the dynamic fixtures need, at the same paths
 # inside the guest, so PT_INTERP and ld.so find them.
@@ -410,6 +439,11 @@ fi
 run_engine -r "$ROOT" -- /bin/smallalt
 expect_eq "small guest altstack does not break handler" "smallalt-ok" "$OUT"
 
+if [ "$HAVE_GO" = 1 ]; then
+	run_engine -r "$ROOT" -- /bin/gostack
+	expect_eq "Go small-stack program runs under handler" 0 "$RC"
+fi
+
 run_engine -r "$ROOT" -- /bin/sigprotect
 expect_eq "guest cannot block or replace SIGSYS handling" "sigprotect-ok" "$OUT"
 
@@ -484,6 +518,29 @@ fi
 
 run_engine -r "$ROOT" -- /bin/sh -c 'kill -9 $$'
 expect_eq "signal death reported as 128+sig" 137 "$RC"
+
+# ---- cross-process cache invalidation ------------------------------
+ln -sf /etc/hostname "$ROOT/crosstest"
+rm -f "$ROOT/tmp/cross-ready" "$ROOT/tmp/cross-go"
+(
+	"$ENGINE" -r "$ROOT" -- /bin/sh -c \
+		'cat /crosstest; touch /tmp/cross-ready; i=0;
+		 while [ ! -e /tmp/cross-go ] && [ $i -lt 20 ]; do
+		   sleep 1; i=$((i+1));
+		 done; cat /crosstest' \
+		>"$WORK/cross-a.out" 2>"$WORK/cross-a.err"
+) &
+cross_pid=$!
+i=0
+while [ ! -e "$ROOT/tmp/cross-ready" ] && [ $i -lt 250 ]; do
+	i=$((i+1)); sleep 0.02
+done
+run_engine -r "$ROOT" -- /bin/sh -c \
+	'rm /crosstest; ln -s /hello.txt /crosstest; touch /tmp/cross-go'
+wait "$cross_pid"
+CROSS_OUT=$(cat "$WORK/cross-a.out")
+expect_eq "cross-process cache invalidation" $'xyzroot-guest
+hello from rootfs' "$CROSS_OUT"
 
 # ---- summary --------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

@@ -32,6 +32,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Whole-repo audit hardening: fault-safe self memory access, statx uid/gid at the correct offsets, guest getcwd synthesis, full-path readlink mapping, ELF32/64 overflow and PT_INTERP validation, x32 and legacy syscall filter coverage, clone3 ENOSYS fallback, root-bind path resolution, ptrace-fallback error propagation, and long argv/env string support.
 - Seccomp hot intercepted syscalls are matched before the generic table scan, and executable-IP ranges within one 4GB window use a shorter BPF check.
 - Fixed overlapping `memcpy` in path resolution, loader error handling, aarch64 syscall-skip handling, Android bionic-linker SIGSYS detection, and SELinux-safe executable segment mapping.
+- Startup no longer zeroes the ~22 MB path cache: anonymous `mmap`/BSS is already zero, and empty entries are rejected by generation. All trap-path path/exec buffers now live in per-thread scratch instead of the signal stack, reducing SIGSYS handler stack use from 96–128 KB to under 4 KB and fixing Go programs with small stacks.
+- The path-cache generation is shared across engine processes through `$XYZROOT_CACHE_DIR/xyzroot.cache.gen` (default `<rootfs>/.xyzroot-cache.gen`), so a guest mutation in one terminal tab invalidates the caches of the other tabs without wiping their arrays.
 
 ### Removed
 
