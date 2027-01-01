@@ -4,20 +4,12 @@
 set -euo pipefail
 
 ABI=${ANDROID_ABI:-x86_64}
-case "$ABI" in
-	x86)
-		ENGINE=build/android/jniLibs/x86/libxyzroot.so
-		GUEST=build/emulator/guesttest-x86
-		;;
-	x86_64)
-		ENGINE=build/android/jniLibs/x86_64/libxyzroot.so
-		GUEST=build/emulator/guesttest-x86_64
-		;;
-	*)
-		echo "unsupported ANDROID_ABI=$ABI" >&2
-		exit 2
-		;;
-esac
+if [ "$ABI" != x86_64 ]; then
+	echo "unsupported ANDROID_ABI=$ABI" >&2
+	exit 2
+fi
+ENGINE=build/android/jniLibs/x86_64/libxyzroot.so
+GUEST=build/emulator/guesttest-x86_64
 
 echo "== ABI $ABI"
 echo "Android version: $(adb shell getprop ro.build.version.release | tr -d '\r') (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))"
@@ -61,11 +53,7 @@ DEBUG_PREFIX=""
 if [ "${XYZROOT_RUN_DEBUG:-0}" = "1" ]; then
 	DEBUG_PREFIX="XYZROOT_DEBUG=1 "
 fi
-if [ "$ABI" = x86_64 ]; then
-	run_guest "${DEBUG_PREFIX}XYZROOT_EXPECT_SYSTRAP=1"
-else
-	run_guest "$DEBUG_PREFIX"
-fi
+run_guest "${DEBUG_PREFIX}XYZROOT_EXPECT_SYSTRAP=1"
 echo "== PTRACE_SEIZE seccomp fallback"
 run_guest "XYZROOT_NO_SYSTRAP=1"
 echo "== forced ptrace fallback"

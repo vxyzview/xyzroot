@@ -9,11 +9,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- In-process `SECCOMP_RET_TRAP` + `SIGSYS` execution mode (zero ptrace) on x86_64, aarch64 and arm32 (`armeabi-v7a`), with native ARM32 host tests and benchmarks.
+- In-process `SECCOMP_RET_TRAP` + `SIGSYS` execution mode (zero ptrace) on x86_64 and aarch64, with native x86_64 and aarch64 host tests and benchmarks.
 - In-process ELF loader supporting ET_EXEC, ET_DYN, static PIE, PT_INTERP and `#!` chains.
 - Native aarch64 GitHub Actions runner and benchmarks.
 - Six benchmark workloads, including the compiled `benchprobe` fixture.
-- Full Android emulator matrix for every supported API level and both x86_64/x86, plus debug logging and fallback modes; x86_64 default mode asserts `TracerPid: 0` on every emulator.
+- Full Android emulator matrix for every supported API level on x86_64, plus debug logging and fallback modes; the default mode asserts `TracerPid: 0` on every emulator.
 - ASan/UBSan CI job.
 - Apache-2.0, MIT and GPL-3.0-or-later licensing and GitHub community health files.
 
@@ -25,7 +25,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Filter fast-allows common non-intercepted syscalls.
 - Systrap skips the 64-bit ptrace-seccomp stat/readlink synthesis checks in systrap mode.
 - Path resolution cache is now 2-way set-associative (4096 entries), the seccomp filter uses an O(log n) BPF decision tree, and host/Android builds enable LTO (`-fno-plt` on host). Fault-safe direct memory copies avoid `process_vm_readv/writev` on valid self addresses while preserving `EFAULT` behavior for invalid guest pointers; the handler chains over a runtime-installed `SIGSEGV`/`SIGBUS` handler (such as Android bionic's debuggerd handler) so direct copies also stay enabled on Android. Readlink post-processing avoids a duplicate host readlink and guest write when the mapped result is unchanged.
-- Systrap handlers now run concurrently across guest threads with per-thread syscall state and guarded-copy contexts, while exec remains serialized; fork children reset inherited engine locks/state on first trap. The path cache is sharded and generation-invalidated, with a resolved directory prefix cache. The seccomp filter has a small fast-allow prefix for `rt_sigreturn`, `read`, `write`, `close` and `futex`. 64-bit hot paths use raw `stat`/`readlink`/`process_vm_*` syscalls and pure path joins so concurrent handlers do not share engine libc TLS writes; 32-bit retains serialization for libc `stat`.
+- Systrap handlers now run concurrently across guest threads with per-thread syscall state and guarded-copy contexts, while exec remains serialized; fork children reset inherited engine locks/state on first trap. The path cache is sharded and generation-invalidated, with a resolved directory prefix cache. The seccomp filter has a small fast-allow prefix for `rt_sigreturn`, `read`, `write`, `close` and `futex`. Hot paths use raw `stat`/`readlink`/`process_vm_*` syscalls and pure path joins so concurrent handlers do not share engine libc TLS writes.
 - Systrap handles nested `SIGSYS` from an outer `SECCOMP_RET_TRAP` filter by returning `ENOSYS` for the blocked inner syscall instead of terminating the process.
 - Systrap also fast-paths `fstat` (uid/gid patch only), reuses one register capture per trap, tracks nested `SIGSYS` state per thread instead of a global active table, and only invalidates the path cache when a mutation can change symlink/directory resolution. The path cache is shared across fork children and executable files are opened once per exec.
 - Upstreamed xyzterm integration fixes: SIGSYS is unblocked and cannot be replaced or blocked by the guest (with a shadowed query mask), hard-link failures under SELinux fall back to a copy with emulated `st_nlink` values, in-process exec closes `FD_CLOEXEC` descriptors, `CLONE_VFORK` uses a null child stack, and the SIGSYS handler no longer uses or claims the guest alternate signal stack.
@@ -33,8 +33,11 @@ uses [Semantic Versioning](https://semver.org/).
 - Seccomp hot intercepted syscalls are matched before the generic table scan, and executable-IP ranges within one 4GB window use a shorter BPF check.
 - Fixed overlapping `memcpy` in path resolution, loader error handling, aarch64 syscall-skip handling, Android bionic-linker SIGSYS detection, and SELinux-safe executable segment mapping.
 
+### Removed
+
+- 32-bit ARM (`armeabi-v7a`) and 32-bit x86 (`x86`/i386) support. xyzroot now supports only the 64-bit Android ABIs `arm64-v8a` and `x86_64`.
+
 ### Known limitations
 
-- 32-bit x86 (`x86`/i386) still uses the ptrace fallback; 32-bit ARM uses systrap.
 - Native and chroot remain faster on path-heavy workloads; xyzroot cannot beat native while preserving full syscall interception.
 - tawcroot has no runnable aarch64 host build.

@@ -19,7 +19,7 @@ make unit
 make test
 ```
 
-If Android or 32-bit code changed, state which emulator API levels / ABIs were tested.
+If Android code changed, state which emulator API levels / ABIs were tested.
 
 ## Checklist
 

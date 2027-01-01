@@ -145,9 +145,7 @@ struct tid_state {
 static struct tid_state g_tids[XYZ_MAX_TIDS];
 static int g_mode = MODE_PTRACE;
 /* Keep the syscall-exit stop for path-only rewrites so argument registers can
- * be restored.  Enabled by default on 32-bit ABIs (some syscall argument
- * registers are callee-saved there), off on x86_64/aarch64 unless
- * XYZROOT_SAFE_REGS is set. */
+ * be restored.  Off on x86_64/aarch64 unless XYZROOT_SAFE_REGS is set. */
 static int g_restore_regs = 0;
 /* Linux 4.4 (and some older kernels) run seccomp before the ptrace
  * syscall-entry stop.  In that case a PTRACE_SYSCALL from a seccomp event
@@ -157,18 +155,14 @@ static int g_kernel_seccomp_first = 0;
 static int g_started;
 static int g_nested_notrap[XYZ_SC_COUNT];
 int xyz_systrap_active = 0;
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 static unsigned long g_engine_tls;
 static struct xyz_ip_range g_exec_ranges[64];
 static int g_exec_range_count;
 static volatile int g_handler_active;
 static int g_exec_lock;
-static int g_systrap_serial;
 static unsigned char g_guest_sig_dirty[65];
 static volatile sig_atomic_t g_exec_in_progress;
-#if defined(__LP64__)
 static unsigned char g_guest_sigsys_action[32];
-#endif
 static struct sigaction g_saved_sigsys;
 static int g_have_saved_sigsys;
 static int g_sigaction_shadow_lock;
@@ -187,17 +181,12 @@ static int g_systrap_fallback_lock;
 static volatile pid_t g_systrap_fallback_owner;
 static volatile pid_t g_process_pid;
 
-#endif
-
 int xyz_is_engine_ip(unsigned long ip)
 {
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 	for (int i = 0; i < g_exec_range_count; i++) {
 		if (ip >= g_exec_ranges[i].start && ip < g_exec_ranges[i].end)
 			return 1;
 	}
-#endif
-	(void)ip;
 	return 0;
 }
 
@@ -277,7 +266,6 @@ static long engine_readlink(const char *path, char *buf, size_t cap)
 				(long)buf, (long)cap, 0, 0);
 }
 
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
 static int is_self_exe_path(const char *host_path, pid_t tid)
 {
 	if (!host_path)
@@ -290,7 +278,6 @@ static int is_self_exe_path(const char *host_path, pid_t tid)
 		return 0;
 	return strcmp(host_path, proc) == 0;
 }
-#endif
 
 static struct tid_state *state_find(pid_t tid)
 {
@@ -504,7 +491,6 @@ static int host_lstat_mode(const char *path, mode_t *mode)
 {
 	if (!path || !mode)
 		return 0;
-#if defined(__LP64__)
 	struct stat st = { 0 };
 	long r = xyz_raw_syscall(SYS_newfstatat, AT_FDCWD, (long)path,
 				  (long)&st, AT_SYMLINK_NOFOLLOW, 0, 0);
@@ -513,14 +499,6 @@ static int host_lstat_mode(const char *path, mode_t *mode)
 		return 1;
 	}
 	return 0;
-#else
-	struct stat st;
-	if (lstat(path, &st) == 0) {
-		*mode = st.st_mode;
-		return 1;
-	}
-	return 0;
-#endif
 }
 
 static int get_guest_cwd(pid_t tid, struct tid_state *st, char *out, size_t cap)
@@ -1065,7 +1043,6 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 				const struct xyz_regs *regs,
 				const struct xyz_sc_info *info, int id)
 {
-#if defined(__x86_64__) || defined(__aarch64__)
 	if (g_mode != MODE_SECCOMP)
 		return 0;
 	if (id != XYZ_SC_readlink && id != XYZ_SC_readlinkat)
@@ -1144,18 +1121,10 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 	st->synth_ret = 1;
 	st->synth_value = (long)wlen;
 	return 1;
-#else
-	(void)tid;
-	(void)st;
-	(void)regs;
-	(void)info;
-	(void)id;
-	return 0;
-#endif
 }
 
 /*
- * Fast stat-family handling in seccomp mode (64-bit ABIs only): resolve the
+ * Fast stat-family handling in seccomp mode: resolve the
  * path, stat it in the tracer, patch uid/gid to 0, write the kernel struct
  * stat into the tracee's buffer and skip the syscall.  This turns the common
  * two-stop stat/newfstatat path into one stop.
@@ -1164,7 +1133,6 @@ static int try_synth_stat(pid_t tid, struct tid_state *st,
 			   const struct xyz_regs *regs,
 			   const struct xyz_sc_info *info, int id)
 {
-#if defined(__x86_64__) || defined(__aarch64__)
 	(void)id;
 	if (g_mode != MODE_SECCOMP)
 		return 0;
@@ -1234,14 +1202,6 @@ static int try_synth_stat(pid_t tid, struct tid_state *st,
 	st->synth_ret = 1;
 	st->synth_value = 0;
 	return 1;
-#else
-	(void)tid;
-	(void)st;
-	(void)regs;
-	(void)info;
-	(void)id;
-	return 0;
-#endif
 }
 
 static int prepare_syscall(pid_t tid, struct tid_state *st,
@@ -1562,9 +1522,9 @@ static int prepare_syscall(pid_t tid, struct tid_state *st,
 	 * syscall result is returned unchanged: the tracee can go straight
 	 * back to the guest.  The path argument registers are caller-saved
 	 * on x86_64 and aarch64.  Keep the exit stop (and restore the
-	 * registers) on 32-bit ABIs, with XYZROOT_SAFE_REGS=1, or whenever
-	 * the result must be examined/changed (post-processing, fake
-	 * success, forced error, cache invalidation).
+	 * registers) with XYZROOT_SAFE_REGS=1, or whenever the result must
+	 * be examined/changed (post-processing, fake success, forced error,
+	 * cache invalidation).
 	 */
 	st->need_exit = fake ||
 			(st->post != XYZ_POST_NONE) ||
@@ -2253,8 +2213,6 @@ static void handle_signal_stop(pid_t tid, struct tid_state *st, int sig)
 /* In-process seccomp RET_TRAP mode (no ptrace)                        */
 /* ------------------------------------------------------------------ */
 
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
-
 static void systrap_sigsys(int sig, siginfo_t *si, void *ucp);
 
 #if defined(__x86_64__)
@@ -2488,7 +2446,6 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st,
 				xyz_uc_set_ret(ucp, -EINVAL);
 				return 0;
 			}
-#if defined(__LP64__)
 			while (__atomic_exchange_n(&g_sigaction_shadow_lock,
 						    1, __ATOMIC_ACQUIRE) != 0)
 				__asm__ __volatile__("" ::: "memory");
@@ -2515,13 +2472,11 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st,
 				       sizeof(incoming));
 			__atomic_store_n(&g_sigaction_shadow_lock, 0,
 					  __ATOMIC_RELEASE);
-#endif
 			xyz_uc_set_ret(ucp, 0);
 			return 0;
 		}
 		unsigned long act_ptr = act;
 		int caught = 1;
-#if defined(__LP64__)
 		unsigned char act_buf[32];
 		if (act && sigsetsize == 8) {
 			if (xyz_mem_read(tid, act, act_buf,
@@ -2541,7 +2496,6 @@ static int systrap_handle(void *ucp, pid_t tid, struct tid_state *st,
 			       sizeof(mask), &mask, sizeof(mask));
 			act_ptr = (unsigned long)act_buf;
 		}
-#endif
 		if (act && signum > 0 &&
 		    signum < (int)sizeof(g_guest_sig_dirty))
 			__atomic_store_n(&g_guest_sig_dirty[signum], caught,
@@ -2923,7 +2877,7 @@ static void systrap_reset_after_fork(pid_t pid)
 	int unstable = g_handler_active != 0 || g_exec_lock != 0 ||
 		       g_exec_in_progress != 0 || g_systrap_alloc_lock != 0 ||
 		       g_systrap_fallback_lock != 0 ||
-		       g_sigaction_shadow_lock != 0 || g_systrap_serial != 0;
+		       g_sigaction_shadow_lock != 0;
 	g_process_pid = pid;
 	g_exec_lock = 0;
 	g_handler_active = 0;
@@ -2932,7 +2886,6 @@ static void systrap_reset_after_fork(pid_t pid)
 	g_systrap_fallback_lock = 0;
 	g_systrap_fallback_owner = 0;
 	g_sigaction_shadow_lock = 0;
-	g_systrap_serial = 0;
 	xyz_cache_after_fork(pid, unstable);
 	xyz_mem_after_fork();
 }
@@ -3044,15 +2997,6 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		       );
 	if (__atomic_load_n(&g_exec_in_progress, __ATOMIC_ACQUIRE))
 		xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
-#if !defined(__LP64__)
-	while (__atomic_exchange_n(&g_systrap_serial, 1,
-				    __ATOMIC_ACQUIRE) != 0) {
-		if (__atomic_load_n(&g_exec_in_progress,
-				     __ATOMIC_ACQUIRE))
-			xyz_raw_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
-		__asm__ __volatile__("" ::: "memory");
-	}
-#endif
 	if (is_exec) {
 		int spins = 0;
 		while (__atomic_exchange_n(&g_exec_lock, 1,
@@ -3065,9 +3009,9 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 						 0, 0, 0, 0, 0, 0);
 				spins = 0;
 			}
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__)
 			__asm__ __volatile__("pause" ::: "memory");
-#elif defined(__aarch64__) || defined(__arm__)
+#elif defined(__aarch64__)
 			__asm__ __volatile__("yield" ::: "memory");
 #else
 			__asm__ __volatile__("" ::: "memory");
@@ -3082,9 +3026,6 @@ systrap_sigsys(int sig, siginfo_t *si, void *ucp)
 		xyz_mem_self_pid = (pid_t)xyz_raw_syscall(SYS_getpid,
 							 0, 0, 0, 0, 0, 0);
 	int do_jump = systrap_handle(ucp, self_tid, st, &entry_regs);
-#if !defined(__LP64__)
-	__atomic_store_n(&g_systrap_serial, 0, __ATOMIC_RELEASE);
-#endif
 	if (is_exec) {
 		__atomic_store_n(&g_exec_lock, 0, __ATOMIC_RELEASE);
 		__atomic_store_n(&g_exec_in_progress, 0, __ATOMIC_RELEASE);
@@ -3247,22 +3188,6 @@ int xyz_try_systrap_main(const char *cmd, char **guest_argv)
 	xyz_jump_to_guest(entry, sp);
 }
 
-#else /* 32-bit i386 uses the ptrace engine */
-
-int xyz_try_systrap_main(const char *cmd, char **guest_argv)
-{
-	(void)cmd;
-	(void)guest_argv;
-	return -1;
-}
-
-int xyz_stop_other_threads(void)
-{
-	return 0;
-}
-
-#endif
-
 /* ------------------------------------------------------------------ */
 /* Main loop                                                            */
 /* ------------------------------------------------------------------ */
@@ -3281,9 +3206,6 @@ static int kernel_seccomp_first(void)
 
 int xyz_trace_main(pid_t child, int status_fd, int go_fd)
 {
-#if !defined(__x86_64__) && !defined(__aarch64__)
-	g_restore_regs = 1;
-#endif
 	if (getenv("XYZROOT_SAFE_REGS"))
 		g_restore_regs = 1;
 	g_kernel_seccomp_first = kernel_seccomp_first();

@@ -7,8 +7,8 @@
 | `main` (latest commit) | yes |
 | Older commits / forks | best effort only |
 
-xyzroot supports Android API 26+ (`arm64-v8a`, `armeabi-v7a`, `x86`,
-`x86_64`) and Linux host builds on x86_64 and aarch64.
+xyzroot supports Android API 26+ (`arm64-v8a`, `x86_64`) and Linux host
+builds on x86_64 and aarch64.
 Android API levels below 26 are not supported.
 
 ## Reporting a vulnerability
@@ -51,9 +51,8 @@ bound.
 `/proc/self/maps`, `/proc/self/status`, `/proc/self/cmdline` and similar
 files describe the engine process.
 See [README.md](README.md#compatibility-notes-and-limits).
-- In the default 64-bit systrap mode the guest shares the engine process.
+- In the default systrap mode the guest shares the engine process.
 A guest can therefore observe the engine's memory mappings; this is expected.
-- 32-bit ARM (`armeabi-v7a`) uses the in-process systrap engine with ptrace fallback; 32-bit x86 (`x86`/i386) uses the ptrace engine.
 
 ## Hardening notes
 

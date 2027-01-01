@@ -15,8 +15,8 @@ xyzroot runs a real Linux rootfs inside an ordinary Android app — no root, no 
 
 Android apps cannot call `chroot(2)` or mount a rootfs. xyzroot gives a guest its own virtual root by resolving paths in userspace, while keeping the guest a normal process on the device.
 
-On **x86_64, aarch64 and arm32 (`armeabi-v7a`)**, the default path uses **no ptrace at all**: the engine loads the guest image in-process, installs a `SECCOMP_RET_TRAP` filter, and handles intercepted syscalls in its own `SIGSYS` handler.
-The ptrace engine remains as a fallback for 32-bit x86, nested sandboxes, filter-install failure, and debugging.
+On **x86_64 and aarch64 (arm64)**, the default path uses **no ptrace at all**: the engine loads the guest image in-process, installs a `SECCOMP_RET_TRAP` filter, and handles intercepted syscalls in its own `SIGSYS` handler.
+The ptrace engine remains as a fallback for nested sandboxes, filter-install failure, and debugging.
 
 ## Highlights
 
@@ -25,9 +25,9 @@ The ptrace engine remains as a fallback for 32-bit x86, nested sandboxes, filter
 - **Automatic `/dev/shm`** — writable even when the host has none.
 - **Fake root** — uid/gid return `0`; `set*id`, `setgroups`, `capset` and `chown` succeed harmlessly; `stat`/`fstat`/`statx` report `0`; `capget` reports full capabilities.
 - **Exec** — `#!` scripts, `PT_INTERP` dynamic ELF, static PIE, static ET_EXEC, and `argv[0]` preservation.
-- **Four Android ABIs** — `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`.
+- **Two Android ABIs** — `arm64-v8a`, `x86_64`.
 - **Android 8.0 (API 26) minimum**.
-- **Zero-ptrace default on x86_64, aarch64 and arm32** (`TracerPid: 0` is asserted in CI, including on Android x86_64 emulators).
+- **Zero-ptrace default on x86_64 and aarch64** (`TracerPid: 0` is asserted in CI, including on Android x86_64 emulators).
 - **Fast benchmarked paths** — beating the other intercepting sandbox on path-heavy workloads (see [Performance](#performance)).
 
 ## Quick start
@@ -56,8 +56,6 @@ Outputs:
 
 ```text
 build/android/jniLibs/arm64-v8a/libxyzroot.so
-build/android/jniLibs/armeabi-v7a/libxyzroot.so
-build/android/jniLibs/x86/libxyzroot.so
 build/android/jniLibs/x86_64/libxyzroot.so
 ```
 
@@ -83,9 +81,6 @@ Debugging environment:
 - `XYZROOT_NO_SECCOMP=1` — force the portable ptrace fallback.
 - `XYZROOT_NO_SYSTRAP=1` — force `PTRACE_SEIZE` + seccomp-`RET_TRACE`.
 - `XYZROOT_DEBUG=1` — verbose engine tracing.
-
-On 32-bit **x86** (`x86`/i386) the ptrace engine is used.
-32-bit **ARM** (`armeabi-v7a`) uses the in-process systrap engine and falls back to ptrace if needed; ARM32 is also tested natively via AArch32 compatibility on the arm64 runner.
 
 ## Architecture
 
@@ -113,23 +108,18 @@ seccomp-BPF filter (installed in the engine process)
 | --- | --- |
 | Android `arm64-v8a` / `aarch64` | supported; native aarch64 Linux host tested; Android build verified (no arm64 Android emulator runner in CI) |
 | Android `x86_64` | supported; emulator-tested API 26–36 in all modes |
-| Android `armeabi-v7a` / `arm` | supported with in-process systrap (ptrace fallback); host arm32 tested via AArch32 compatibility; Android build verified |
-| Android `x86` / `i386` | supported via ptrace fallback; emulator-tested API 26–29 |
-| Android API level | **26 minimum**; API 26–36 (`x86_64`), API 26–29 (`x86`); API 21–25 fail on missing API-26 bionic symbols |
-| Linux host build | `x86_64`, `aarch64`, and 32-bit ARM (AArch32 compatibility) tested |
+| Android API level | **26 minimum**; API 26–36; API 21–25 fail on missing API-26 bionic symbols |
+| Linux host build | `x86_64` and `aarch64` tested |
 
 ## Verification
 
-All tests and benchmarks run in GitHub Actions. A full green run including ARM32 is [53011401476](https://github.com/vxyzview/xyzroot/actions/runs/53011401476) (commit `efefd67`, 22 jobs; the host-arm32 job ran on a Neoverse-N2 runner with AArch32 support). The host-arm32 job probes AArch32 execution first and reports a notice instead of failing on CPUs without AArch32 (for example Neoverse-V3).
+All tests and benchmarks run in GitHub Actions.
 
 - Host x86_64 and aarch64: unit tests; **72/72** systrap; **69/69** `PTRACE_SEIZE` fallback; **70/70** pure ptrace; `TracerPid: 0` asserted.
-- Host arm32 (AArch32 compatibility on the arm64 runner): arm32 unit tests; **default systrap, `XYZROOT_NO_SYSTRAP=1` and `XYZROOT_NO_SECCOMP=1`** all print `GUESTTEST_OK`, including in-process fork+exec, read-only binds and `TracerPid: 0` in default systrap mode.
 - Sanitizers: ASan+UBSan unit tests; ASan+UBSan **69/69** and **70/70** on the ptrace modes; UBSan **72/72** on systrap.
 - Android x86_64 emulators: **every API level 26–36**, each in default systrap (`TracerPid: 0`), `XYZROOT_NO_SYSTRAP=1`, `XYZROOT_NO_SECCOMP=1` and `XYZROOT_DEBUG=1`.
-- Android x86 emulators: **API 26–29**, each in all four modes.
 - Android/bionic x86_64 static build on the Linux kernel: **72/72** systrap, **70/70** forced ptrace.
-- Android i386 Linux-host smoke: static bionic guest and freestanding i386 guest.
-- Android build: all four ABIs in dynamic, debug (`-O0 -g`) and static modes.
+- Android build: `arm64-v8a` and `x86_64` in dynamic, debug (`-O0 -g`) and static modes.
 - All builds use `-Wall -Wextra -Werror -Wdeprecated-declarations`.
 
 Only compilation was checked on the local aarch64 workspace; runtime verification is from GitHub Actions.
@@ -160,28 +150,16 @@ Raw 20-run medians from a full green run ([52729735457](https://github.com/vxyzv
 | find | 7 | 11 | 37 | 12 |
 | probe | 3 | 7 | 48.5 | 5 |
 
-**Host arm32 (AArch32 compatibility on the arm64 runner; `bench.sh` prints `arch=aarch64` because `uname -m` is the host)**
-
-| Workload | native | chroot | xyzroot |
-| --- | ---: | ---: | ---: |
-| startup | 3 | 11 | 4 |
-| syscalls | 15 | 21 | 14 |
-| paths | 138 | 134 | 177 |
-| redirects | 10 | 16 | 12 |
-| find | 11 | 16 | 17 |
-| probe | 4 | 12 | 8 |
-
 In this run xyzroot is faster than both `tawcroot` and `proot` on `paths`, `redirects`, and `probe` on x86_64; `tawcroot` is faster on `find`. On aarch64 xyzroot is faster than `proot` on every workload. It does **not** beat native or chroot on pure path-heavy work: every intercepted path syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return.
-tawcroot has no runnable aarch64 host build and no 32-bit ABIs.
-32-bit x86 still uses the ptrace fallback; 32-bit ARM has systrap and is benchmarked above.
+tawcroot has no runnable aarch64 host build.
 
 ## Compatibility notes and limits
 
 - **Not a security boundary.** The guest runs under the Android app's uid. xyzroot changes path lookup and fakes identity; it does not grant privileges.
-- **Engine ABI must match the rootfs ABI.** Use the arm64 engine with an arm64 rootfs, x86 with x86, etc.
+- **Engine ABI must match the rootfs ABI.** Use the arm64 engine with an arm64 rootfs and the x86_64 engine with an x86_64 rootfs.
 - **Identity is always fake root.** `setuid(1000)` is accepted but later `getuid()` still reports `0`; daemons that verify a privilege drop may behave differently.
 - **`/proc` is mostly passthrough.** `readlink` results and `getcwd` are rewritten to guest paths (`/proc/self/exe`, `/proc/self/cwd`), but `/proc/self/maps`, `mountinfo` and similar files still show host paths.
-- **In-process exec semantics.** On 64-bit ABIs, `execve` loads the new image in the same process. Sibling threads are stopped, caught signal handlers are reset to their default dispositions, descriptors marked `FD_CLOEXEC` are closed, and static read-only segments are remapped from the file on reuse. The engine's `SIGSYS` handler remains installed. `/proc/self/cmdline`, `/proc/self/status` and `/proc/self/maps` describe the engine process.
+- **In-process exec semantics.** `execve` loads the new image in the same process. Sibling threads are stopped, caught signal handlers are reset to their default dispositions, descriptors marked `FD_CLOEXEC` are closed, and static read-only segments are remapped from the file on reuse. The engine's `SIGSYS` handler remains installed. `/proc/self/cmdline`, `/proc/self/status` and `/proc/self/maps` describe the engine process.
 - **SIGSYS protection.** The engine keeps `SIGSYS` unblocked and cannot have its handler replaced by the guest; guest-visible `rt_sigaction`/`rt_sigprocmask` state for `SIGSYS` is shadowed.
 - **Hard links under Android SELinux.** If `link()`/`linkat()` is denied with `EACCES`/`EPERM`, xyzroot falls back to copying the file and reports the logical `st_nlink` count through `stat`/`statx`. The content and mode are preserved, but inode identity and other metadata are not.
 - **Alternate signal stack.** The engine's `SIGSYS` handler runs on the guest's normal stack, and in-process exec disables the guest alternate signal stack.
@@ -204,7 +182,7 @@ binary name `libtawcroot.so` in a few places:
 Either point those at `libxyzroot.so`, or build with
 `XYZROOT_LEGACY_NAME=1` to get a `libtawcroot.so` alias.
 xyzterm currently
-builds only the `arm64-v8a` flavor; xyzroot produces all four ABIs, but the
+builds only the `arm64-v8a` flavor; xyzroot produces `arm64-v8a` and `x86_64`, but the
 app's `abiFilters`/splits must include them if you want to ship them.
 The
 engine's minimum target is API 26; xyzterm's current `minSdk` is 29.
@@ -234,10 +212,10 @@ engine's minimum target is API 26; xyzterm's current `minSdk` is 29.
 | `src/arch.h` | Per-ABI register layouts, TLS and raw syscall entry |
 | `tests/unit/` | Filter and path resolver unit tests |
 | `tests/fixtures/` | Guest programs for integration tests and benchmarks |
-| `tests/emulator/` | Freestanding/static guests for emulator and 32-bit tests |
+| `tests/emulator/` | Freestanding guest for emulator tests |
 | `tests/run-tests.sh` | End-to-end test suite |
 | `tests/bench.sh` | Benchmark harness (six workloads) |
-| `android-build.sh` | Builds all four Android ABIs with the NDK |
+| `android-build.sh` | Builds the `arm64-v8a` and `x86_64` Android ABIs with the NDK |
 | `.github/workflows/ci.yml` | GitHub Actions build, test, sanitizer and emulator matrix |
 
 ## License

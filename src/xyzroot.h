@@ -79,8 +79,7 @@ void xyz_cache_after_fork(pid_t pid, int unstable);
 #define XYZ_SC_LIST(X) \
 	X(open) X(openat) X(openat2) \
 	X(stat) X(lstat) X(fstat) X(newfstatat) \
-	X(stat64) X(lstat64) X(fstat64) \
-	X(statx) X(statfs) X(statfs64) \
+	X(statx) X(statfs) \
 	X(access) X(faccessat) X(faccessat2) \
 	X(readlink) X(readlinkat) \
 	X(chdir) X(fchdir) \

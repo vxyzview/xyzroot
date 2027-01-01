@@ -57,30 +57,17 @@ static int join_path(char *dst, size_t cap, const char *a, const char *b)
 	return 0;
 }
 
-#if defined(__LP64__)
-static long raw_lstat64(const char *path, struct stat *st)
+static long raw_lstat(const char *path, struct stat *st)
 {
 	return xyz_raw_syscall(SYS_newfstatat, AT_FDCWD, (long)path,
 				(long)st, AT_SYMLINK_NOFOLLOW, 0, 0);
 }
 
-static long raw_readlink64(const char *path, char *buf, size_t cap)
+static long raw_readlink(const char *path, char *buf, size_t cap)
 {
 	return xyz_raw_syscall(SYS_readlinkat, AT_FDCWD, (long)path,
 				(long)buf, (long)cap, 0, 0);
 }
-#else
-static long raw_lstat64(const char *path, struct stat *st)
-{
-	return lstat(path, st) == 0 ? 0 : -errno;
-}
-
-static long raw_readlink64(const char *path, char *buf, size_t cap)
-{
-	ssize_t n = readlink(path, buf, cap);
-	return n < 0 ? (long)-errno : (long)n;
-}
-#endif
 
 void xyz_normalize_guest(const char *in, char *out, size_t cap)
 {
@@ -830,7 +817,7 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 		memset(&st, 0, sizeof(st));
 		if (cached_dir)
 			st.st_mode = S_IFDIR;
-		int lst_rc = cached_dir ? 0 : (int)raw_lstat64(host, &st);
+		int lst_rc = cached_dir ? 0 : (int)raw_lstat(host, &st);
 		if (lst_rc != 0 && *rest != '\0' &&
 		    !is_bind_ancestor(canon))
 			return lst_rc;
@@ -839,7 +826,7 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 			dir_cache_store(canon);
 		if (lst_rc == 0 && S_ISLNK(st.st_mode)) {
 			char target[XYZ_PATH_MAX];
-			long n = raw_readlink64(host, target, sizeof(target) - 1);
+			long n = raw_readlink(host, target, sizeof(target) - 1);
 			if (n <= 0)
 				return n < 0 ? (int)n : -EIO;
 			if ((size_t)n >= sizeof(target) - 1)

@@ -163,138 +163,8 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: timeout 120 tests/run-tests.sh "$PWD/build/san/xyzroot-ubsan"
 
-  host-arm32:
-    name: Host arm32 (AArch32 on arm64) tests and benchmark
-    runs-on: ubuntu-26.04-arm
-    steps:
-      - name: Configure git
-        run: git config --global init.defaultBranch main
-
-      - uses: actions/checkout@v7
-
-      - name: Install Clang armhf cross libraries and tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld libc6-dev-armhf-cross busybox-static proot
-          pkg=$(apt-cache pkgnames | grep -E '^libgcc-[0-9]+-dev-armhf-cross$' | sort -V | tail -1)
-          echo "installing $pkg"
-          sudo apt-get install -y "$pkg"
-
-      - name: Show toolchain versions
-        run: |
-          clang --version
-          ld.lld --version
-          uname -m
-
-      - name: Check AArch32 execution support
-        id: aarch32
-        run: |
-          mkdir -p build/arm32
-          CROSS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf"
-          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
-          printf 'int main(void){return 0;}\n' > /tmp/a32probe.c
-          lscpu | grep -E 'Architecture|Model name' || true
-          if clang $CROSS $FLAGS -o build/arm32/probe /tmp/a32probe.c && build/arm32/probe; then
-            echo "supported=true" >> "$GITHUB_OUTPUT"
-            file build/arm32/probe
-          else
-            echo "supported=false" >> "$GITHUB_OUTPUT"
-            echo "AArch32 static binaries do not execute on this runner"
-          fi
-
-      - name: Build arm32 engine, unit tests and freestanding guest
-        run: |
-          mkdir -p build/arm32
-          CROSS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf"
-          FLAGS="-O3 -g -std=gnu23 -Wall -Wextra -Werror -Wdeprecated-declarations -marm -fno-strict-aliasing -fno-omit-frame-pointer -fuse-ld=lld -static"
-          clang $CROSS $FLAGS -Wl,--image-base=0x20000000 -o build/arm32/xyzroot src/*.c
-          clang $CROSS $FLAGS -Isrc -o build/arm32/test_filter tests/unit/test_filter.c src/filter.c src/syscalls.c
-          clang $CROSS $FLAGS -Isrc -o build/arm32/test_path tests/unit/test_path.c src/path.c
-          clang --target=armv7a-linux-androideabi26 -nostdlib -static -fno-pie -marm \
-            -fno-stack-protector -fno-builtin -ffreestanding -O2 \
-            -Wall -Wextra -Werror -Wdeprecated-declarations -Wno-unused-command-line-argument \
-            -Wl,-no-pie -Wl,--build-id=none -Wl,-z,noexecstack \
-            -o build/arm32/guesttest tests/emulator/guesttest_raw.c
-
-      - name: ARM32 unit tests
-        if: steps.aarch32.outputs.supported == 'true'
-        run: |
-          build/arm32/test_filter
-          build/arm32/test_path
-
-      - name: Run arm32 engine with freestanding arm32 guest
-        if: steps.aarch32.outputs.supported == 'true'
-        run: |
-          ROOT="$PWD/build/arm-rootfs"
-          BIND="$PWD/build/arm-bind"
-          BINDRO="$PWD/build/arm-bind-ro"
-          rm -rf "$ROOT" "$BIND" "$BINDRO"
-          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND" "$BINDRO"
-          chmod 1777 "$ROOT/tmp"
-          cp build/arm32/guesttest "$ROOT/bin/guesttest"
-          printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
-          ln -s /etc/hostname "$ROOT/linkabs"
-          ln -s /etc/passwd "$ROOT/escape"
-          printf 'bind-data\n' > "$BIND/f"
-          printf 'bind-ro\n' > "$BINDRO/f"
-          chmod 755 "$ROOT/bin/guesttest"
-          echo "== default systrap (arm32)"
-          XYZROOT_EXPECT_SYSTRAP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
-          echo "== PTRACE_SEIZE seccomp fallback (arm32)"
-          XYZROOT_NO_SYSTRAP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
-          echo "== forced ptrace fallback (arm32)"
-          XYZROOT_NO_SECCOMP=1 build/arm32/xyzroot -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
-
-      - name: Download armhf static busybox
-        if: steps.aarch32.outputs.supported == 'true'
-        run: |
-          set -euo pipefail
-          base=https://ports.ubuntu.com/ubuntu-ports
-          curl -fsSL "$base/dists/resolute/main/binary-armhf/Packages.gz" -o /tmp/armhf-packages.gz
-          pkg=$(gzip -dc /tmp/armhf-packages.gz | awk '
-            /^Package: busybox-static$/ { in_pkg=1; next }
-            /^Package:/ { in_pkg=0 }
-            in_pkg && /^Filename:/ { f=$2 }
-            in_pkg && /^SHA256:/ { h=$2 }
-            END { if (f && h) print f " " h }
-          ')
-          [ -n "$pkg" ] || { echo "busybox-static armhf package not found" >&2; exit 1; }
-          filename=${pkg%% *}
-          sha256=${pkg#* }
-          curl -fsSL "$base/$filename" -o /tmp/busybox-armhf.deb
-          echo "$sha256  /tmp/busybox-armhf.deb" | sha256sum -c -
-          dpkg-deb -x /tmp/busybox-armhf.deb /tmp/bb-armhf
-          bb=$(find /tmp/bb-armhf -name busybox -type f | head -1)
-          file "$bb"
-          "$bb" true
-          echo "$bb" > /tmp/armhf-busybox
-
-      - name: Benchmark arm32 (native, chroot, proot, xyzroot)
-        if: steps.aarch32.outputs.supported == 'true'
-        run: |
-          set -o pipefail
-          mkdir -p bench
-          BB=$(cat /tmp/armhf-busybox)
-          BUSYBOX="$BB" \
-            BENCH_CFLAGS="--target=arm-linux-gnueabihf --gcc-toolchain=/usr --sysroot=/usr/arm-linux-gnueabihf -marm -fuse-ld=lld" \
-            tests/bench.sh "$PWD/build/arm32/xyzroot" 20 | tee bench/host-arm32.txt
-
-      - name: Report AArch32 not supported
-        if: steps.aarch32.outputs.supported != 'true'
-        run: echo "::notice::This arm64 runner does not support AArch32 static glibc execution; skipping ARM32 runtime tests and benchmark."
-
-      - name: Publish arm32 benchmark summary
-        if: always() && steps.aarch32.outputs.supported == 'true'
-        run: |
-          {
-            echo "### Host arm32 benchmark"
-            echo '```'
-            [ -f bench/host-arm32.txt ] && cat bench/host-arm32.txt || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
   android-build:
-    name: Android build (all four ABIs, API 26)
+    name: Android build (arm64-v8a + x86_64, API 26)
     runs-on: ubuntu-latest
     steps:
       - name: Configure git
@@ -308,13 +178,13 @@ jobs:
         with:
           ndk-version: r30
 
-      - name: Build Android dynamic engine (all ABIs)
+      - name: Build Android dynamic engine (all supported ABIs)
         run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
-      - name: Build Android debug engine (-O0 -g, all ABIs)
+      - name: Build Android debug engine (-O0 -g, all supported ABIs)
         run: ANDROID_OPT='-O0 -g' ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android-debug/jniLibs
 
-      - name: Build Android static engine (all ABIs, for Linux-host CI tests)
+      - name: Build Android static engine (all supported ABIs, for Linux-host CI tests)
         run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android-static/jniLibs
 
       - name: Verify output for every ABI
@@ -332,7 +202,7 @@ jobs:
             done
           done
 
-      - name: Build emulator and Linux-host guest fixtures
+      - name: Build emulator guest fixture
         run: tests/build-emulator-fixtures.sh "${{ steps.ndk.outputs.ndk-path }}" build/emulator
 
   android-x86-64-test:
@@ -350,7 +220,7 @@ jobs:
         with:
           ndk-version: r30
 
-      - name: Build Android static engine (all ABIs, for Linux-host tests)
+      - name: Build Android static engine (all supported ABIs, for Linux-host tests)
         run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
       - name: Install Clang/LLVM and test dependencies
@@ -404,68 +274,6 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  android-x86-32bit-smoke:
-    name: Android/bionic i386 build smoke test on x86_64 kernel
-    runs-on: ubuntu-latest
-    steps:
-      - name: Configure git
-        run: git config --global init.defaultBranch main
-
-      - uses: actions/checkout@v7
-
-      - name: Set up Android NDK r30
-        id: ndk
-        uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: r30
-
-      - name: Build Android static engine (all ABIs, for Linux-host tests)
-        run: XYZROOT_STATIC=1 ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
-
-      - name: Build emulator and Linux-host guest fixtures
-        run: tests/build-emulator-fixtures.sh "${{ steps.ndk.outputs.ndk-path }}" build/emulator
-
-      - name: Run i386 bionic engine with i386 static guesttest
-        run: |
-          ROOT="$PWD/build/x86-rootfs"
-          BIND="$PWD/build/x86-bind"
-          BINDRO="$PWD/build/x86-bind-ro"
-          rm -rf "$ROOT" "$BIND" "$BINDRO"
-          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND" "$BINDRO"
-          chmod 1777 "$ROOT/tmp"
-          cp build/emulator/guesttest-x86-static "$ROOT/bin/guesttest"
-          cp build/emulator/child-x86-static "$ROOT/bin/child"
-          printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
-          ln -s /etc/hostname "$ROOT/linkabs"
-          ln -s /etc/passwd "$ROOT/escape"
-          printf 'bind-data\n' > "$BIND/f"
-          printf 'bind-ro\n' > "$BINDRO/f"
-          chmod 755 "$ROOT/bin/guesttest" "$ROOT/bin/child"
-          echo "== seccomp fast path"
-          build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -- /bin/guesttest
-          echo "== forced ptrace fallback"
-          XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -- /bin/guesttest
-
-      - name: Run i386 bionic engine with freestanding i386 guesttest
-        run: |
-          ROOT="$PWD/build/x86-raw-rootfs"
-          BIND="$PWD/build/x86-raw-bind"
-          BINDRO="$PWD/build/x86-raw-bind-ro"
-          rm -rf "$ROOT" "$BIND" "$BINDRO"
-          mkdir -p "$ROOT/bin" "$ROOT/etc" "$ROOT/tmp" "$BIND" "$BINDRO"
-          chmod 1777 "$ROOT/tmp"
-          cp build/emulator/guesttest-x86 "$ROOT/bin/guesttest"
-          printf 'xyzroot-guest\n' > "$ROOT/etc/hostname"
-          ln -s /etc/hostname "$ROOT/linkabs"
-          ln -s /etc/passwd "$ROOT/escape"
-          printf 'bind-data\n' > "$BIND/f"
-          printf 'bind-ro\n' > "$BINDRO/f"
-          chmod 755 "$ROOT/bin/guesttest"
-          echo "== seccomp fast path (freestanding i386 guest)"
-          build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
-          echo "== forced ptrace fallback (freestanding i386 guest)"
-          XYZROOT_NO_SECCOMP=1 build/android/jniLibs/x86/libxyzroot.so -r "$ROOT" -b "$BIND:/mnt" -b "$BINDRO:/mntro:ro" -b /proc:/proc -- /bin/guesttest
-
   android-emulator:
     name: Android ${{ matrix.api-level }} emulator test (${{ matrix.arch }})
     runs-on: ubuntu-latest
@@ -485,10 +293,6 @@ jobs:
           - { api-level: 34, arch: x86_64 }
           - { api-level: 35, arch: x86_64 }
           - { api-level: 36, arch: x86_64 }
-          - { api-level: 26, arch: x86 }
-          - { api-level: 27, arch: x86 }
-          - { api-level: 28, arch: x86 }
-          - { api-level: 29, arch: x86 }
     steps:
       - name: Configure git
         run: git config --global init.defaultBranch main
@@ -501,7 +305,7 @@ jobs:
         with:
           ndk-version: r30
 
-      - name: Build Android dynamic engine (all ABIs)
+      - name: Build Android dynamic engine (all supported ABIs)
         run: ./android-build.sh "${{ steps.ndk.outputs.ndk-path }}" build/android/jniLibs
 
       - name: Build emulator guest fixture

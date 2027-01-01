@@ -9,7 +9,7 @@ assignees: ""
 
 - xyzroot commit/version:
 - Device or emulator (model, Android version, API level):
-- ABI (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`):
+- ABI (`arm64-v8a`, `x86_64`):
 - Build mode (dynamic, static, debug, host):
 - Compiler/NDK version:
 

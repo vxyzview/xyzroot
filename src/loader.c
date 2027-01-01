@@ -19,23 +19,15 @@
 char xyz_self_exe_host[XYZ_PATH_MAX];
 char xyz_self_exe_guest[XYZ_PATH_MAX];
 
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__arm__)
-
 #define XYZ_MAX_PHDRS 256
 #define XYZ_MAX_MAPS 512
 #define XYZ_MAX_AUXV 96
 #define XYZ_MAX_ARGS 1024
 #define XYZ_GUEST_STACK (8UL * 1024UL * 1024UL)
 
-#if defined(__arm__)
-typedef Elf32_Ehdr xyz_ehdr_t;
-typedef Elf32_Phdr xyz_phdr_t;
-#define XYZ_ELFCLASS ELFCLASS32
-#else
 typedef Elf64_Ehdr xyz_ehdr_t;
 typedef Elf64_Phdr xyz_phdr_t;
 #define XYZ_ELFCLASS ELFCLASS64
-#endif
 
 struct elf_loaded {
 	unsigned long bias;
@@ -375,9 +367,8 @@ static int parse_elf(int fd, struct parsed_elf *pe)
 #elif defined(__aarch64__)
 	if (eh.e_machine != EM_AARCH64)
 		return -ENOEXEC;
-#elif defined(__arm__)
-	if (eh.e_machine != EM_ARM)
-		return -ENOEXEC;
+#else
+#error "xyzroot: unsupported architecture"
 #endif
 	pe->eh = eh;
 	pe->phnum = eh.e_phnum;
@@ -1189,53 +1180,6 @@ void xyz_jump_to_guest(unsigned long entry, unsigned long sp)
 		:
 		: "r"(entry_reg), "r"(sp_reg)
 		: "memory");
-#else /* __arm__ */
-	register unsigned long entry_reg __asm__("r12") = entry;
-	register unsigned long sp_reg __asm__("r10") = sp;
-	__asm__ volatile(
-		"mov sp, %1\n\t"
-		"mov r0, #0\n\t"
-		"mov r1, #0\n\t"
-		"mov r2, #0\n\t"
-		"mov r3, #0\n\t"
-		"mov r4, #0\n\t"
-		"mov r5, #0\n\t"
-		"mov r6, #0\n\t"
-		"mov r7, #0\n\t"
-		"mov r8, #0\n\t"
-		"mov r9, #0\n\t"
-		"mov lr, #0\n\t"
-		"bx %0\n\t"
-		:
-		: "r"(entry_reg), "r"(sp_reg)
-		: "memory");
 #endif
 	__builtin_unreachable();
 }
-
-#else /* 32-bit i386 keeps using the ptrace engine */
-
-int xyz_loader_prepare(const char *host_path, const char *guest_path,
-			char *const argv[], char *const envp[],
-			unsigned long *entry_out, unsigned long *sp_out,
-			pid_t loader_tid)
-{
-	(void)host_path; (void)guest_path; (void)argv; (void)envp;
-	(void)entry_out; (void)sp_out; (void)loader_tid;
-	return -ENOSYS;
-}
-
-int xyz_loader_exec(const char *host_path, const char *guest_path,
-		     char *const argv[], char *const envp[])
-{
-	(void)host_path; (void)guest_path; (void)argv; (void)envp;
-	return -ENOSYS;
-}
-
-void xyz_jump_to_guest(unsigned long entry, unsigned long sp)
-{
-	(void)entry; (void)sp;
-	__builtin_unreachable();
-}
-
-#endif
