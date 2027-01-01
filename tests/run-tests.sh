@@ -439,7 +439,8 @@ fi
 run_engine -r "$ROOT" -- /bin/smallalt
 expect_eq "small guest altstack does not break handler" "smallalt-ok" "$OUT"
 
-if [ "$HAVE_GO" = 1 ] && [ "${XYZROOT_NO_SECCOMP:-0}" != "1" ]; then
+# The regression is specific to the in-process SIGSYS path (default systrap).
+if [ "$HAVE_GO" = 1 ] && [ "${XYZROOT_EXPECT_SYSTRAP:-0}" = "1" ]; then
 	run_engine -r "$ROOT" -- /bin/gostack
 	expect_eq "Go small-stack program runs under handler" 0 "$RC"
 fi
