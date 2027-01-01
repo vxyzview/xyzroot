@@ -56,12 +56,35 @@ jobs:
       - name: Integration tests (forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/host/xyzroot"
 
-      - name: Benchmark (native, chroot, proot, xyzroot)
+      - name: Checkout tawcroot (wmww/tawc) for the benchmark
+        if: matrix.arch == 'x86_64'
+        uses: actions/checkout@v7
+        with:
+          repository: wmww/tawc
+          ref: dbbb0028b95c229b61c32f65f5d3138e68b210e1
+          path: .ci/tawc
+          fetch-depth: 1
+
+      - name: Build tawcroot (host x86_64) for the benchmark
+        if: matrix.arch == 'x86_64'
+        run: |
+          make -s -C .ci/tawc/tawcroot -j"$(nproc)" ABI=host UBSAN= tawcroot
+          test -x .ci/tawc/build/tawcroot-host/tawcroot
+          ls -l .ci/tawc/build/tawcroot-host/tawcroot
+
+      - name: Benchmark (native, chroot, proot, tawcroot, xyzroot)
         run: |
           set -o pipefail
           mkdir -p bench
-          tests/bench.sh "$PWD/build/host/xyzroot" 20 \
+          TAWCROOT=""
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            TAWCROOT="$PWD/.ci/tawc/build/tawcroot-host/tawcroot"
+          fi
+          TAWCROOT="$TAWCROOT" tests/bench.sh "$PWD/build/host/xyzroot" 20 \
             | tee "bench/host-${{ matrix.arch }}.txt"
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            grep -q '^tawcroot ' "bench/host-${{ matrix.arch }}.txt"
+          fi
 
       - name: Publish benchmark summary
         if: always()
@@ -219,11 +242,28 @@ jobs:
       - name: Integration tests (bionic x86_64, forced ptrace fallback)
         run: XYZROOT_NO_SECCOMP=1 tests/run-tests.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so"
 
-      - name: Benchmark (native, chroot, proot, xyzroot)
+      - name: Checkout tawcroot (wmww/tawc) for the benchmark
+        uses: actions/checkout@v7
+        with:
+          repository: wmww/tawc
+          ref: dbbb0028b95c229b61c32f65f5d3138e68b210e1
+          path: .ci/tawc
+          fetch-depth: 1
+
+      - name: Build tawcroot (host x86_64) for the benchmark
+        run: |
+          make -s -C .ci/tawc/tawcroot -j"$(nproc)" ABI=host UBSAN= tawcroot
+          test -x .ci/tawc/build/tawcroot-host/tawcroot
+          ls -l .ci/tawc/build/tawcroot-host/tawcroot
+
+      - name: Benchmark (native, chroot, proot, tawcroot, xyzroot)
         run: |
           set -o pipefail
           mkdir -p bench
-          tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 20 | tee bench/android-x86_64.txt
+          TAWCROOT="$PWD/.ci/tawc/build/tawcroot-host/tawcroot" \
+            tests/bench.sh "$PWD/build/android/jniLibs/x86_64/libxyzroot.so" 20 \
+            | tee bench/android-x86_64.txt
+          grep -q '^tawcroot ' bench/android-x86_64.txt
 
       - name: Publish benchmark summary
         if: always()

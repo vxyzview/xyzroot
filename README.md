@@ -157,7 +157,9 @@ Raw 20-run medians from a full green run ([52729735457](https://github.com/vxyzv
 | probe | 3 | 7 | 48.5 | 5 |
 
 In this run xyzroot is faster than both `tawcroot` and `proot` on `paths`, `redirects`, and `probe` on x86_64; `tawcroot` is faster on `find`. On aarch64 xyzroot is faster than `proot` on every workload. It does **not** beat native or chroot on pure path-heavy work: every intercepted path syscall necessarily costs a seccomp trap, `SIGSYS` delivery, a raw syscall, and signal return.
-tawcroot has no runnable aarch64 host build.
+tawcroot has no runnable aarch64 host build; CI builds it for the x86_64
+benchmark from `wmww/tawc` commit
+`dbbb0028b95c229b61c32f65f5d3138e68b210e1`.
 
 ## Compatibility notes and limits
 
