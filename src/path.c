@@ -70,6 +70,14 @@ struct xyz_scratch *xyz_scratch_new(void)
 	return sc;
 }
 
+void xyz_scratch_free(struct xyz_scratch *sc)
+{
+	if (!sc || sc == &g_main_scratch)
+		return;
+	size_t total = sizeof(struct xyz_scratch) + XYZ_SCRATCH_BYTES;
+	(void)xyz_raw_syscall(SYS_munmap, (long)sc, (long)total, 0, 0, 0, 0);
+}
+
 void xyz_scratch_reset(struct xyz_scratch *sc)
 {
 	if (sc)
@@ -673,7 +681,7 @@ void xyz_cache_clear(void)
 		: __atomic_add_fetch(&c->gen, 1, __ATOMIC_ACQ_REL);
 	if (gen != 0)
 		return;
-	/* Wrapped after 4 billion invalidations; wipe under all set locks. */
+	/* Wrapped after 2^64 invalidations; wipe under all set locks. */
 	for (int i = 0; i < XYZ_CACHE_SETS; i++)
 		cache_set_lock(c, i);
 	memset(c->entries, 0, sizeof(c->entries));

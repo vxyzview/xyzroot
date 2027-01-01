@@ -38,6 +38,7 @@
 
 struct xyz_scratch;
 struct xyz_scratch *xyz_scratch_new(void);
+void xyz_scratch_free(struct xyz_scratch *sc);
 struct xyz_scratch *xyz_main_scratch(void);
 void xyz_scratch_reset(struct xyz_scratch *sc);
 void *xyz_scratch_alloc(struct xyz_scratch *sc, size_t n);

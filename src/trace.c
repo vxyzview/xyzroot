@@ -399,6 +399,8 @@ static void state_free(struct tid_state *t)
 	release_block(t);
 	free(t->argv_slots);
 	t->argv_slots = NULL;
+	xyz_scratch_free(t->scratch);
+	t->scratch = NULL;
 	t->active = 0;
 }
 
