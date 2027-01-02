@@ -964,7 +964,6 @@ int xyz_resolve(const char *cwd_guest, const char *path, int follow_final,
 		 * directory needs no further lstat. */
 		int cached_dir = *rest != '\0' && dir_cache_lookup(canon);
 		struct stat st;
-		memset(&st, 0, sizeof(st));
 		if (cached_dir)
 			st.st_mode = S_IFDIR;
 		int lst_rc = cached_dir ? 0 : (int)raw_lstat(host, &st);

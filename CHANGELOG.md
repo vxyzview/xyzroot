@@ -35,6 +35,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Startup no longer zeroes the ~22 MB path cache: anonymous `mmap`/BSS is already zero, and empty entries are rejected by generation. All trap-path path/exec buffers now live in per-thread scratch instead of the signal stack, reducing SIGSYS handler stack use from 96–128 KB to under 4 KB and fixing Go programs with small stacks.
 - The path-cache generation is shared across engine processes through `$XYZROOT_CACHE_DIR/xyzroot.cache.gen` (default `<rootfs>/.xyzroot-cache.gen`), so a guest mutation in one terminal tab invalidates the caches of the other tabs without wiping their arrays.
 - CI benchmarks compare against tawcroot again, built from pinned `wmww/tawc` commit `dbbb0028b95c229b61c32f65f5d3138e68b210e1` on x86_64 Linux.
+- The seccomp filter now checks the syscall decision before the engine-IP allowlist, so non-intercepted syscalls (read/write/close/futex and CPU/pipe workloads) do not pay engine-range comparisons. Hot-path path/stat validation uses raw syscalls instead of libc wrappers.
 
 ### Removed
 

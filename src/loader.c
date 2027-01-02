@@ -836,8 +836,11 @@ loader_tid : getpid();
 					   sizeof(g_chain_host[depth]), sc);
 		if (rr < 0)
 			return rr;
-		if (access(g_chain_host[depth], X_OK) != 0)
-			return -errno;
+		long ar = xyz_raw_syscall(SYS_faccessat, AT_FDCWD,
+					   (long)g_chain_host[depth],
+					   X_OK, 0, 0, 0);
+		if (ar < 0)
+			return (int)ar;
 		int n = 0;
 		bufb[n++] = g_chain_interp[depth];
 		if (g_chain_arg[depth][0])
@@ -914,10 +917,12 @@ loader_tid : getpid();
 				close(fd);
 				return rr;
 			}
-			if (access(resolved, X_OK) != 0) {
-				int err = -errno;
+			long ar = xyz_raw_syscall(SYS_faccessat, AT_FDCWD,
+						   (long)resolved,
+						   X_OK, 0, 0, 0);
+			if (ar < 0) {
 				close(fd);
-				return err;
+				return (int)ar;
 			}
 			strcpy(interp_host, resolved);
 			has_interp_path = 1;

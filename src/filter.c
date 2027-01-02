@@ -62,7 +62,8 @@ struct filter_decision {
 
 static int emit_filter_tree(struct sock_filter *prog, int max, int *pn,
 			     const struct filter_decision *d,
-			     int lo, int hi)
+			     int lo, int hi,
+			     int *trap_jumps, int *ntrap)
 {
 	if (lo > hi) {
 		if (*pn + 1 > max)
@@ -77,8 +78,14 @@ static int emit_filter_tree(struct sock_filter *prog, int max, int *pn,
 		return -1;
 	prog[base] = (struct sock_filter)BPF_JUMP(
 		BPF_JMP | BPF_JEQ | BPF_K, d[mid].nr, 0, 1);
-	prog[base + 1] = (struct sock_filter)BPF_STMT(
-		BPF_RET | BPF_K, d[mid].action);
+	if (trap_jumps && d[mid].action == SECCOMP_RET_TRAP) {
+		prog[base + 1] = (struct sock_filter)BPF_STMT(
+			BPF_JMP | BPF_JA, 0);
+		trap_jumps[(*ntrap)++] = base + 1;
+	} else {
+		prog[base + 1] = (struct sock_filter)BPF_STMT(
+			BPF_RET | BPF_K, d[mid].action);
+	}
 	*pn = base + 2;
 	int has_left = lo <= mid - 1;
 	int has_right = mid + 1 <= hi;
@@ -96,12 +103,14 @@ static int emit_filter_tree(struct sock_filter *prog, int max, int *pn,
 		prog[(*pn)++] = (struct sock_filter)BPF_JUMP(
 			BPF_JMP | BPF_JGT | BPF_K, d[mid].nr, 0, 0);
 		int left_start = *pn;
-		if (emit_filter_tree(prog, max, pn, d, lo, mid - 1) < 0)
+		if (emit_filter_tree(prog, max, pn, d, lo, mid - 1,
+				      trap_jumps, ntrap) < 0)
 			return -1;
 		int left_len = *pn - left_start;
 		if (left_len > 255)
 			return -1;
-		if (emit_filter_tree(prog, max, pn, d, mid + 1, hi) < 0)
+		if (emit_filter_tree(prog, max, pn, d, mid + 1, hi,
+				      trap_jumps, ntrap) < 0)
 			return -1;
 		prog[jgt].jt = (unsigned char)left_len;
 		prog[jgt].jf = 0;
@@ -114,7 +123,8 @@ static int emit_filter_tree(struct sock_filter *prog, int max, int *pn,
 			BPF_JMP | BPF_JGT | BPF_K, d[mid].nr, 0, 1);
 		prog[(*pn)++] = (struct sock_filter)BPF_STMT(
 			BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-		return emit_filter_tree(prog, max, pn, d, lo, mid - 1);
+		return emit_filter_tree(prog, max, pn, d, lo, mid - 1,
+					 trap_jumps, ntrap);
 	}
 	if (*pn + 2 > max)
 		return -1;
@@ -122,7 +132,8 @@ static int emit_filter_tree(struct sock_filter *prog, int max, int *pn,
 		BPF_JMP | BPF_JGT | BPF_K, d[mid].nr, 1, 0);
 	prog[(*pn)++] = (struct sock_filter)BPF_STMT(
 		BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-	return emit_filter_tree(prog, max, pn, d, mid + 1, hi);
+	return emit_filter_tree(prog, max, pn, d, mid + 1, hi,
+				 trap_jumps, ntrap);
 }
 
 int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
@@ -131,6 +142,9 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 	int n = 0;
 	if (max < 8 || nranges < 0)
 		return -1;
+	int use_ip_check = use_trap && ranges && nranges > 0;
+	int trap_jumps[XYZ_FILTER_NR_MAX + 8];
+	int ntrap = 0;
 
 	/* Load and validate the architecture first.  A wrong ABI is killed
 	 * (an attacker could otherwise use the x32 ABI to smuggle numbers). */
@@ -142,13 +156,169 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 	prog[n++] = (struct sock_filter)BPF_STMT(
 		BPF_RET | BPF_K, SECCOMP_RET_KILL);
 
+	if (n + 1 > max)
+		return -1;
+	prog[n++] = (struct sock_filter)BPF_STMT(
+		BPF_LD | BPF_W | BPF_ABS,
+		(unsigned int)offsetof(struct seccomp_data, nr));
+#if defined(__x86_64__)
+	/* Reject the x32 ABI: it shares AUDIT_ARCH_X86_64 but uses the
+	 * high syscall-number bit, which would otherwise bypass all rules. */
+	if (n + 2 > max)
+		return -1;
+	prog[n++] = (struct sock_filter)BPF_JUMP(
+		BPF_JMP | BPF_JGE | BPF_K, 0x40000000U, 0, 1);
+	prog[n++] = (struct sock_filter)BPF_STMT(
+		BPF_RET | BPF_K, SECCOMP_RET_KILL);
+#endif
+
+	/* Tiny fast path for the most common non-intercepted syscalls.
+	 * They would otherwise traverse the whole decision tree just to
+	 * reach the default ALLOW leaf.  Only add numbers that are not
+	 * intercepted; the tree remains the fallback. */
+	{
+		const unsigned int hot[] = {
+#ifdef SYS_rt_sigreturn
+			SYS_rt_sigreturn,
+#endif
+#ifdef SYS_read
+			SYS_read,
+#endif
+#ifdef SYS_write
+			SYS_write,
+#endif
+#ifdef SYS_close
+			SYS_close,
+#endif
+#ifdef SYS_futex
+			SYS_futex,
+#endif
+		};
+		for (size_t hi = 0; hi < sizeof(hot) / sizeof(hot[0]); hi++) {
+			if (xyz_sc_from_nr((int)hot[hi]) >= 0)
+				continue;
+			if (n + 2 > max)
+				return -1;
+			prog[n++] = (struct sock_filter)BPF_JUMP(
+				BPF_JMP | BPF_JEQ | BPF_K, hot[hi], 0, 1);
+			prog[n++] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+		}
+	}
+
 	/*
-	 * In RET_TRAP mode the engine's own libc and syscall helpers run in
-	 * the same process as the guest.  Allow syscalls whose instruction
-	 * pointer lies in one of the engine's executable mappings so path
-	 * resolution and raw-syscall emulation do not recursively trap.
+	 * Special dynamic rules for in-process (RET_TRAP) mode.
 	 */
-	if (use_trap && ranges && nranges > 0) {
+	if (use_trap) {
+		if (n + 5 > max)
+			return -1;
+		int base = n;
+		prog[base + 0] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_clone,
+			0, 4);
+		prog[base + 1] = (struct sock_filter)BPF_STMT(
+			BPF_LD | BPF_W | BPF_ABS,
+			(unsigned int)offsetof(struct seccomp_data, args[0]));
+		prog[base + 2] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JSET | BPF_K,
+			(unsigned int)CLONE_VFORK, 0, 1);
+		if (use_ip_check) {
+			prog[base + 3] = (struct sock_filter)BPF_STMT(
+				BPF_JMP | BPF_JA, 0);
+			trap_jumps[ntrap++] = base + 3;
+		} else {
+			prog[base + 3] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+		}
+		prog[base + 4] = (struct sock_filter)BPF_STMT(
+			BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+		n += 5;
+#ifdef SYS_vfork
+		if (n + 2 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_vfork,
+			0, 1);
+		if (use_ip_check) {
+			prog[n] = (struct sock_filter)BPF_STMT(
+				BPF_JMP | BPF_JA, 0);
+			trap_jumps[ntrap++] = n++;
+		} else {
+			prog[n++] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+		}
+#endif
+#ifdef SYS_rt_sigaction
+		if (n + 2 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K,
+			(unsigned int)SYS_rt_sigaction, 0, 1);
+		if (use_ip_check) {
+			prog[n] = (struct sock_filter)BPF_STMT(
+				BPF_JMP | BPF_JA, 0);
+			trap_jumps[ntrap++] = n++;
+		} else {
+			prog[n++] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+		}
+#endif
+#ifdef SYS_rt_sigprocmask
+		if (n + 2 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K,
+			(unsigned int)SYS_rt_sigprocmask, 0, 1);
+		if (use_ip_check) {
+			prog[n] = (struct sock_filter)BPF_STMT(
+				BPF_JMP | BPF_JA, 0);
+			trap_jumps[ntrap++] = n++;
+		} else {
+			prog[n++] = (struct sock_filter)BPF_STMT(
+				BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+		}
+#endif
+#ifdef SYS_clone3
+		/* Return ENOSYS instead of trapping: pthread_create can call
+		 * clone3 while SIGSYS is blocked, and a blocked seccomp
+		 * SIGSYS kills the process. */
+		if (n + 2 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_JUMP(
+			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_clone3,
+			0, 1);
+		prog[n++] = (struct sock_filter)BPF_STMT(
+			BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
+#endif
+	}
+
+	/* Collect one decision per intercepted syscall number.
+	 * Unlisted syscall numbers are ALLOW by default and terminate the
+	 * search after O(log n) comparisons instead of scanning the whole
+	 * table linearly. */
+	struct filter_decision dec[XYZ_FILTER_NR_MAX];
+	int ndec = 0;
+	for (int nr = 0; nr < XYZ_FILTER_NR_MAX; nr++) {
+		int id = xyz_sc_from_nr(nr);
+		if (id < 0)
+			continue;
+		const struct xyz_sc_info *info =
+			xyz_sc_info((enum xyz_sc_id)id);
+		unsigned int action = use_trap ? SECCOMP_RET_TRAP :
+						  SECCOMP_RET_TRACE;
+		if (info && (info->fake_skip ||
+			      info->post == XYZ_POST_RET0))
+			action = SECCOMP_RET_ERRNO;
+		dec[ndec].nr = (unsigned int)nr;
+		dec[ndec].action = action;
+		ndec++;
+	}
+	if (emit_filter_tree(prog, max, &n, dec, 0, ndec - 1,
+			      use_ip_check ? trap_jumps : NULL,
+			      &ntrap) < 0)
+		return -1;
+	if (use_ip_check) {
+		int trapcheck = n;
 		for (int ri = 0; ri < nranges; ri++) {
 			unsigned long start = ranges[ri].start;
 			unsigned long end = ranges[ri].end;
@@ -225,143 +395,15 @@ int xyz_filter_build_mode(struct sock_filter *prog, int max, int use_trap,
 				BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
 			n += 11;
 		}
-	}
-
-	if (n + 1 > max)
-		return -1;
-	prog[n++] = (struct sock_filter)BPF_STMT(
-		BPF_LD | BPF_W | BPF_ABS,
-		(unsigned int)offsetof(struct seccomp_data, nr));
-#if defined(__x86_64__)
-	/* Reject the x32 ABI: it shares AUDIT_ARCH_X86_64 but uses the
-	 * high syscall-number bit, which would otherwise bypass all rules. */
-	if (n + 2 > max)
-		return -1;
-	prog[n++] = (struct sock_filter)BPF_JUMP(
-		BPF_JMP | BPF_JGE | BPF_K, 0x40000000U, 0, 1);
-	prog[n++] = (struct sock_filter)BPF_STMT(
-		BPF_RET | BPF_K, SECCOMP_RET_KILL);
-#endif
-
-	/* Tiny fast path for the most common non-intercepted syscalls.
-	 * They would otherwise traverse the whole decision tree just to
-	 * reach the default ALLOW leaf.  Only add numbers that are not
-	 * intercepted; the tree remains the fallback. */
-	{
-		const unsigned int hot[] = {
-#ifdef SYS_rt_sigreturn
-			SYS_rt_sigreturn,
-#endif
-#ifdef SYS_read
-			SYS_read,
-#endif
-#ifdef SYS_write
-			SYS_write,
-#endif
-#ifdef SYS_close
-			SYS_close,
-#endif
-#ifdef SYS_futex
-			SYS_futex,
-#endif
-		};
-		for (size_t hi = 0; hi < sizeof(hot) / sizeof(hot[0]); hi++) {
-			if (xyz_sc_from_nr((int)hot[hi]) >= 0)
-				continue;
-			if (n + 2 > max)
-				return -1;
-			prog[n++] = (struct sock_filter)BPF_JUMP(
-				BPF_JMP | BPF_JEQ | BPF_K, hot[hi], 0, 1);
-			prog[n++] = (struct sock_filter)BPF_STMT(
-				BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+		if (n + 1 > max)
+			return -1;
+		prog[n++] = (struct sock_filter)BPF_STMT(
+			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+		for (int i = 0; i < ntrap; i++) {
+			int at = trap_jumps[i];
+			prog[at].k = (unsigned int)(trapcheck - (at + 1));
 		}
 	}
-
-	/*
-	 * Special dynamic rules for in-process (RET_TRAP) mode.
-	 */
-	if (use_trap) {
-		if (n + 5 > max)
-			return -1;
-		int base = n;
-		prog[base + 0] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_clone,
-			0, 4);
-		prog[base + 1] = (struct sock_filter)BPF_STMT(
-			BPF_LD | BPF_W | BPF_ABS,
-			(unsigned int)offsetof(struct seccomp_data, args[0]));
-		prog[base + 2] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JSET | BPF_K,
-			(unsigned int)CLONE_VFORK, 0, 1);
-		prog[base + 3] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
-		prog[base + 4] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
-		n += 5;
-#ifdef SYS_vfork
-		if (n + 2 > max)
-			return -1;
-		prog[n++] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_vfork,
-			0, 1);
-		prog[n++] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
-#endif
-#ifdef SYS_rt_sigaction
-		if (n + 2 > max)
-			return -1;
-		prog[n++] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JEQ | BPF_K,
-			(unsigned int)SYS_rt_sigaction, 0, 1);
-		prog[n++] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
-#endif
-#ifdef SYS_rt_sigprocmask
-		if (n + 2 > max)
-			return -1;
-		prog[n++] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JEQ | BPF_K,
-			(unsigned int)SYS_rt_sigprocmask, 0, 1);
-		prog[n++] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_TRAP);
-#endif
-#ifdef SYS_clone3
-		/* Return ENOSYS instead of trapping: pthread_create can call
-		 * clone3 while SIGSYS is blocked, and a blocked seccomp
-		 * SIGSYS kills the process. */
-		if (n + 2 > max)
-			return -1;
-		prog[n++] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JEQ | BPF_K, (unsigned int)SYS_clone3,
-			0, 1);
-		prog[n++] = (struct sock_filter)BPF_STMT(
-			BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
-#endif
-	}
-
-	/* Collect one decision per intercepted syscall number.
-	 * Unlisted syscall numbers are ALLOW by default and terminate the
-	 * search after O(log n) comparisons instead of scanning the whole
-	 * table linearly. */
-	struct filter_decision dec[XYZ_FILTER_NR_MAX];
-	int ndec = 0;
-	for (int nr = 0; nr < XYZ_FILTER_NR_MAX; nr++) {
-		int id = xyz_sc_from_nr(nr);
-		if (id < 0)
-			continue;
-		const struct xyz_sc_info *info =
-			xyz_sc_info((enum xyz_sc_id)id);
-		unsigned int action = use_trap ? SECCOMP_RET_TRAP :
-						  SECCOMP_RET_TRACE;
-		if (info && (info->fake_skip ||
-			      info->post == XYZ_POST_RET0))
-			action = SECCOMP_RET_ERRNO;
-		dec[ndec].nr = (unsigned int)nr;
-		dec[ndec].action = action;
-		ndec++;
-	}
-	if (emit_filter_tree(prog, max, &n, dec, 0, ndec - 1) < 0)
-		return -1;
 	return n;
 }
 

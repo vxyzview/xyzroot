@@ -267,6 +267,12 @@ static long engine_readlink(const char *path, char *buf, size_t cap)
 				(long)buf, (long)cap, 0, 0);
 }
 
+static long engine_access(const char *path, int mode)
+{
+	return xyz_raw_syscall(SYS_faccessat, AT_FDCWD, (long)path,
+				(long)mode, 0, 0, 0);
+}
+
 static int is_self_exe_path(const char *host_path, pid_t tid)
 {
 	if (!host_path)
@@ -800,7 +806,8 @@ static int concretize_exec_path(pid_t tid, const char *guest_path,
 	char *target = xyz_scratch_alloc(sc, XYZ_PATH_MAX);
 	if (!target)
 		return 0;
-	ssize_t n = readlink(proc_path, target, XYZ_PATH_MAX - 1);
+	ssize_t n = (ssize_t)engine_readlink(proc_path, target,
+					      XYZ_PATH_MAX - 1);
 	if (n <= 0)
 		return 0;
 	target[n] = '\0';
@@ -822,8 +829,9 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 			       const struct xyz_resolved *res,
 			       unsigned long argv_arg)
 {
-	if (access(res->host, X_OK) != 0)
-		return -errno;
+	long ar = engine_access(res->host, X_OK);
+	if (ar < 0)
+		return (int)ar;
 
 	unsigned long *orig_argv = NULL;
 	int orig_argc = 0;
@@ -880,8 +888,9 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 			int ir = xyz_resolve(interp_cwd, it, 1, ires, sc);
 			if (ir < 0)
 				return ir;
-			if (access(ires->host, X_OK) != 0)
-				return -errno;
+			long ar = engine_access(ires->host, X_OK);
+			if (ar < 0)
+				return (int)ar;
 			copy_str(cur_host, XYZ_PATH_MAX, ires->host);
 			copy_str(cur_guest, XYZ_PATH_MAX, it);
 			continue;
@@ -920,8 +929,9 @@ static int prepare_exec_block(pid_t tid, struct tid_state *st,
 		int ir = xyz_resolve(interp_cwd, final_interp, 1, ires, sc);
 		if (ir < 0)
 			return ir;
-		if (access(ires->host, X_OK) != 0)
-			return -errno;
+		long ar = engine_access(ires->host, X_OK);
+		if (ar < 0)
+			return (int)ar;
 		copy_str(final_interp_host, XYZ_PATH_MAX, ires->host);
 		glibc = is_glibc_loader(final_interp);
 	}
@@ -1132,7 +1142,8 @@ static int try_synth_readlink(pid_t tid, struct tid_state *st,
 			return 0;
 	}
 
-	ssize_t n = readlink(host_link, target, XYZ_PATH_MAX - 1);
+	ssize_t n = (ssize_t)engine_readlink(host_link, target,
+					      XYZ_PATH_MAX - 1);
 	if (n < 0)
 		return 0;
 	target[n] = '\0';
@@ -1229,7 +1240,9 @@ static int try_synth_stat(pid_t tid, struct tid_state *st,
 		return 0;
 
 	struct stat sb;
-	if (lstat(res->host, &sb) != 0)
+	if (xyz_raw_syscall(SYS_newfstatat, AT_FDCWD,
+			     (long)res->host, (long)&sb,
+			     AT_SYMLINK_NOFOLLOW, 0, 0) < 0)
 		return 0;
 	sb.st_uid = 0;
 	sb.st_gid = 0;
@@ -2412,12 +2425,16 @@ static long systrap_handle_exec(pid_t tid, struct tid_state *st,
 		return -ENOENT;
 	const char *host_path = (const char *)(st->block + st->path_off[0]);
 	struct stat sb;
-	if (stat(host_path, &sb) != 0)
-		return -errno;
+	long sr = xyz_raw_syscall(SYS_newfstatat, AT_FDCWD,
+				   (long)host_path, (long)&sb,
+				   0, 0, 0);
+	if (sr < 0)
+		return (int)sr;
 	if (S_ISDIR(sb.st_mode))
 		return -EACCES;
-	if (access(host_path, X_OK) != 0)
-		return -errno;
+	long ar = engine_access(host_path, X_OK);
+	if (ar < 0)
+		return (int)ar;
 	int path_arg = info->path_arg[0];
 	struct xyz_scratch *sc = st->scratch;
 	if (!sc)

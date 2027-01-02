@@ -31,6 +31,9 @@ static unsigned int run_bpf(const struct sock_filter *prog, int n,
 			memcpy(&a, (const unsigned char *)in + f->k,
 			       sizeof(a));
 			break;
+		case BPF_JMP | BPF_JA:
+			pc += (int)f->k;
+			break;
 		case BPF_JMP | BPF_JEQ | BPF_K:
 			pc += (a == f->k) ? f->jt : f->jf;
 			break;
@@ -166,6 +169,29 @@ int main(void)
 		}
 		bad += (unsigned int)check_action("systrap", prog, n, &sd, want);
 	}
+#ifdef SYS_openat
+	/* The engine IP allowlist is checked only for syscalls that would
+	 * otherwise trap; engine code must still be allowed, guest code must
+	 * still trap. */
+	sd.arch = TEST_AUDIT_ARCH;
+	sd.nr = SYS_openat;
+	sd.instruction_pointer = 0x400000;
+	bad += (unsigned int)check_action("engine ip intercepted", prog, n,
+					   &sd, SECCOMP_RET_ALLOW);
+	sd.instruction_pointer = 0x1000;
+	bad += (unsigned int)check_action("guest ip intercepted", prog, n,
+					   &sd, SECCOMP_RET_TRAP);
+#endif
+#ifdef SYS_rt_sigaction
+	sd.arch = TEST_AUDIT_ARCH;
+	sd.nr = SYS_rt_sigaction;
+	sd.instruction_pointer = 0x400000;
+	bad += (unsigned int)check_action("engine ip special", prog, n,
+					   &sd, SECCOMP_RET_ALLOW);
+	sd.instruction_pointer = 0x1000;
+	bad += (unsigned int)check_action("guest ip special", prog, n,
+					   &sd, SECCOMP_RET_TRAP);
+#endif
 #ifdef SYS_clone
 	sd.nr = SYS_clone;
 	sd.args[0] = CLONE_VFORK;
