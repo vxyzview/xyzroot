@@ -55,9 +55,14 @@ echo "== UnixBench under xyzroot (rootfs /)" >&2
 (
 	cd "$UB"
 	MAKE=true UB_RESULTDIR="$WORK/xyzroot" XYZROOT_CACHE_DIR="$CACHE" \
-		"$ENGINE" -r / -- /bin/sh -c \
+		"$ENGINE" -r / -b /proc:/proc -- /bin/sh -c \
 		'cd "$1" && shift && exec ./Run "$@"' sh "$UB" "$@"
 ) | tee "$WORK/xyzroot.out"
+
+if ! grep -q 'System Benchmarks Index Score' "$WORK/xyzroot.out"; then
+	echo "unixbench: xyzroot run produced no index score" >&2
+	exit 1
+fi
 
 echo
 echo "== native summary" >&2
