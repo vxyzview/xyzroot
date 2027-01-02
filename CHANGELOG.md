@@ -36,6 +36,7 @@ uses [Semantic Versioning](https://semver.org/).
 - The path-cache generation is shared across engine processes through `$XYZROOT_CACHE_DIR/xyzroot.cache.gen` (default `<rootfs>/.xyzroot-cache.gen`), so a guest mutation in one terminal tab invalidates the caches of the other tabs without wiping their arrays.
 - CI benchmarks compare against tawcroot again, built from pinned `wmww/tawc` commit `dbbb0028b95c229b61c32f65f5d3138e68b210e1` on x86_64 Linux.
 - The seccomp filter now checks the syscall decision before the engine-IP allowlist, so non-intercepted syscalls (read/write/close/futex and CPU/pipe workloads) do not pay engine-range comparisons. Hot-path path/stat validation uses raw syscalls instead of libc wrappers.
+- Added `tests/unixbench.sh` and a manual `UnixBench` GitHub Actions workflow for running the same UnixBench tree natively and under xyzroot with rootfs `/` (identity translation), so the overhead of syscall interception can be measured directly.
 
 ### Removed
 

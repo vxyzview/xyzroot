@@ -134,6 +134,18 @@ Only compilation was checked on the local aarch64 workspace; runtime verificatio
 
 Raw 20-run medians from a full green run ([52729735457](https://github.com/vxyzview/xyzroot/actions/runs/52729735457)), using `tests/bench.sh <xyzroot-binary> 20`. Host and Android builds use LTO; the seccomp filter uses an O(log n) BPF decision tree and the path resolution cache is 2-way set-associative with 4096 entries:
 
+For a UnixBench comparison on a Linux host:
+
+```bash
+tests/unixbench.sh build/host/xyzroot /path/to/byte-unixbench/UnixBench
+```
+
+It runs the same UnixBench tree natively and under xyzroot with rootfs `/`
+(identity path translation), so the difference is xyzroot's syscall-interception
+overhead. The manual `UnixBench` GitHub Actions workflow does the same on
+`ubuntu-latest`. Use `-i 1 -c 1 <tests...>` for a quick run; do not compare
+scores from different binaries or CPU frequencies.
+
 **Host x86_64**
 
 | Workload | native | chroot | proot | tawcroot | xyzroot |

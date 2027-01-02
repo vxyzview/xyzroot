@@ -1,0 +1,39 @@
+name: UnixBench
+
+# Manual host comparison of native Linux against xyzroot with rootfs "/".
+# This measures xyzroot's syscall-interception overhead; it is not an Android
+# or Termux device benchmark.
+on:
+  workflow_dispatch:
+    inputs:
+      args:
+        description: "UnixBench Run arguments (default: short representative set)"
+        required: false
+        default: "-i 1 -c 1 dhry2reg pipe spawn execl fstime shell1"
+
+permissions:
+  contents: read
+
+jobs:
+  unixbench:
+    name: UnixBench host native vs xyzroot
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang lld build-essential perl
+      - name: Build host engine
+        run: make host
+      - name: Checkout UnixBench
+        uses: actions/checkout@v7
+        with:
+          repository: kdlucas/byte-unixbench
+          ref: 357c27188a54d3963bc4372dc7bf5c545e89e0fd
+          path: .ci/unixbench
+          fetch-depth: 1
+      - name: Run UnixBench native and under xyzroot
+        env:
+          UB_ARGS: ${{ inputs.args }}
+        run: |
+          read -r -a args <<< "$UB_ARGS"
+          tests/unixbench.sh "$PWD/build/host/xyzroot" "$PWD/.ci/unixbench/UnixBench" "${args[@]}"
